@@ -279,23 +279,27 @@ static void
 dictation_tick(void)
 {
     int status;
-    if (dictation_pid > 0) {
-        pid_t result = waitpid(dictation_pid, &status, WNOHANG);
-        if (result == dictation_pid) {
-            dictation_pid = 0;
-            if (dictation_control >= 0)
-                close(dictation_control);
-            dictation_control = -1;
-            if (dictation_key) {
-                kbd_show_key_status(&keyboard, dictation_key,
-                                    WIFEXITED(status) && WEXITSTATUS(status) == 0
-                                        ? "Done" : "Dictation failed");
-                dictation_deadline = monotonic_ms() + 1000;
-                dictation_held = false;
-            }
-        } else if (monotonic_ms() >= dictation_deadline) {
-            kill(dictation_pid, SIGKILL);
+    pid_t result;
+    /* The launcher may also leave its private learning collector as a child. */
+    while ((result = waitpid(-1, &status, WNOHANG)) > 0) {
+        if (result != dictation_pid)
+            continue;
+        dictation_pid = 0;
+        if (dictation_control >= 0)
+            close(dictation_control);
+        dictation_control = -1;
+        if (dictation_key) {
+            kbd_show_key_status(&keyboard, dictation_key,
+                                WIFEXITED(status) && WEXITSTATUS(status) == 0
+                                    ? "Done"
+                                    : "Dictation failed");
+            dictation_deadline = monotonic_ms() + 1000;
+            dictation_held = false;
         }
+    }
+    if (dictation_pid > 0) {
+        if (monotonic_ms() >= dictation_deadline)
+            kill(dictation_pid, SIGKILL);
         return;
     }
     if (!dictation_key || monotonic_ms() < dictation_deadline)
@@ -342,8 +346,8 @@ dictation_tick(void)
         return;
     }
     dictation_control = control[1];
-    /* Capture is capped at 30 seconds; leave room for an in-flight decode
-     * followed by the release's final decode and local input delivery. */
+    /* Hard overall cutoff, including capture and finalization. An overrun is
+     * a visible failure; already inserted text is retained by the helper. */
     dictation_deadline = monotonic_ms() + 70000;
     kbd_show_key_status(&keyboard, dictation_key, "Listening");
 }
@@ -885,7 +889,8 @@ wl_pointer_motion(void *data, struct wl_pointer *wl_pointer, uint32_t time,
     last_input_time = time;
     cur_x = wl_fixed_to_int(surface_x);
     cur_y = wl_fixed_to_int(surface_y);
-    if (dictation_key && dictation_pointer && !dictation_pid && dictation_held &&
+    if (dictation_key && dictation_pointer && !dictation_pid &&
+        dictation_held &&
         (cur_x < (int32_t)dictation_key->x ||
          cur_y < (int32_t)dictation_key->y ||
          cur_x >= (int32_t)(dictation_key->x + dictation_key->w) ||
@@ -1682,7 +1687,8 @@ usage(char *argv0)
     fprintf(stderr,
             "  --mod-swipe - Tap, Ctrl/Alt/Ctrl+Alt swipes, or glide Latin "
             "letters\n");
-    fprintf(stderr, "  --dictation-helper /path - Hold Space to run a platform dictation helper\n");
+    fprintf(stderr, "  --dictation-helper /path - Hold Space to run a platform "
+                    "dictation helper\n");
     fprintf(stderr,
             "  --glide-learning-fd 3 - Receive one private snapshot and send "
             "private swipe feedback on fd 3\n");
@@ -2162,6 +2168,11 @@ main(int argc, char **argv)
     sigaddset(&signal_mask, SIGUSR2);
     sigaddset(&signal_mask, SIGRTMIN);
     sigaddset(&signal_mask, SIGPIPE);
+    if (dictation_helper) {
+        /* exec preserves SIG_IGN from the optional learning launcher. */
+        signal(SIGCHLD, SIG_DFL);
+        sigaddset(&signal_mask, SIGCHLD);
+    }
     if (sigprocmask(SIG_BLOCK, &signal_mask, NULL) == -1) {
         die("Failed to disable handled signals: %d\n", errno);
     }

@@ -194,4 +194,3 @@ The helper owns microphone capture, transcription, and ordinary text input.
 It must stop recording on stdin EOF, finalize bounded pending text, and exit.
 SIGTERM means cancel. Nonzero exit shows Dictation failed. Keyboard input is
 held until the helper finishes; the helper has a 70-second lifetime cap.
-
