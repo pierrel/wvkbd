@@ -1902,6 +1902,41 @@ test_compose_layout_lifecycle_reset_restores_previous_layout(void)
 int
 main(void)
 {
+    for (int pointer_case = 0; pointer_case < 2; pointer_case++) {
+        int keyboard_surface, control_surface;
+        struct key space = {.type = Code, .code = KEY_SPACE};
+        reset();
+        prepare_visibility_surfaces(&keyboard_surface, &control_surface);
+        dictation_helper = "/bin/cat";
+        assert(dictation_begin(&space, pointer_case ? 272 : 7, pointer_case));
+        dictation_deadline = 0;
+        dictation_tick();
+        assert(dictation_pid > 0);
+        if (pointer_case) {
+            assert(dictation_release(272, true, 1));
+            wl_pointer_enter(NULL, NULL, 0, visibility_draw_surf.surf,
+                             wl_fixed_from_int(10), wl_fixed_from_int(10));
+            wl_pointer_button(NULL, NULL, 0, 2, 272,
+                              WL_POINTER_BUTTON_STATE_PRESSED);
+            assert(visibility_input.owner == VisibilityInputPointer);
+            wl_pointer_motion(NULL, NULL, 3, wl_fixed_from_int(10),
+                              wl_fixed_from_int(60));
+            wl_pointer_button(NULL, NULL, 0, 4, 272,
+                              WL_POINTER_BUTTON_STATE_RELEASED);
+        } else {
+            wl_touch_down(NULL, NULL, 0, 2, visibility_draw_surf.surf, 8,
+                          wl_fixed_from_int(10), wl_fixed_from_int(10));
+            assert(visibility_input.owner == VisibilityInputTouch);
+            wl_touch_motion(NULL, NULL, 3, 8, wl_fixed_from_int(10),
+                            wl_fixed_from_int(60));
+            wl_touch_up(NULL, NULL, 0, 4, 8);
+        }
+        assert(!dictation_key && !dictation_held && dictation_control == -1);
+        assert(visibility == VisibilityCollapsed);
+        int status;
+        assert(waitpid(dictation_pid, &status, 0) == dictation_pid);
+        dictation_pid = 0;
+    }
     reset();
     struct key space = {.type = Code, .code = KEY_SPACE};
     dictation_helper = "/test/dictation";

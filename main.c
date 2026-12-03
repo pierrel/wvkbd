@@ -554,8 +554,6 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
     int32_t touch_y = wl_fixed_to_int(y);
 
     last_input_time = time;
-    if (dictation_key || dictation_pid > 0)
-        return;
     if (visibility_is_control_surface(surface)) {
         if (!normal_input_active() && visibility_fixed_point_inside(x, y)) {
             visibility_input_start(VisibilityInputTouch, (uint32_t)id, time, x,
@@ -563,6 +561,8 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
         }
         return;
     }
+    if (dictation_key || dictation_pid > 0)
+        return;
     if (visibility_input.owner != VisibilityInputNone) {
         return;
     }
@@ -948,7 +948,8 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
     last_input_time = time;
     if (!pressed && dictation_release((int32_t)button, true, time))
         return;
-    if (dictation_key || dictation_pid > 0)
+    if ((dictation_key || dictation_pid > 0) && !pointer_on_visibility &&
+        visibility_input.owner != VisibilityInputPointer)
         return;
     if (visibility_input.owner == VisibilityInputPointer) {
         bool activate;
