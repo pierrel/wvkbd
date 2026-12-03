@@ -182,3 +182,16 @@ possible.
 * [svkbd](https://tools.suckless.org/x/svkbd/) - A similar project as wvkbd but for X11 rather than Wayland
 * [squeekboard](https://gitlab.gnome.org/World/Phosh/squeekboard) - The virtual keyboard developed for the Librem5 (used
 	by Phosh)
+# Hold Space dictation
+
+`--dictation-helper /absolute/path` enables platform dictation. A short
+unmodified Space tap remains Space. Holding for 400 ms runs the helper and
+shows Listening; release closes its standard input to finish. Moving off Space
+before the hold starts cancels it. Touch cancellation or hiding the keyboard
+terminates the helper. Modified Space retains its ordinary behavior.
+
+The helper owns microphone capture, transcription, and ordinary text input.
+It must stop recording on stdin EOF, finalize bounded pending text, and exit.
+SIGTERM means cancel. Nonzero exit shows Dictation failed. Keyboard input is
+held until the helper finishes; the helper has a 70-second lifetime cap.
+

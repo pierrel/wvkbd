@@ -460,6 +460,13 @@ kbd_show_key_feedback(struct kbd *kb, struct key *key, const char *prefix)
              prefix ? prefix : "");
 }
 void
+kbd_show_key_status(struct kbd *kb, struct key *key, const char *label)
+{
+    (void)kb;
+    (void)key;
+    (void)label;
+}
+void
 kbd_show_popup_feedback(struct kbd *kb, struct key *key, const char *label)
 {
     (void)key;
@@ -525,6 +532,8 @@ kbd_resize(struct kbd *kb, struct layout *layouts, uint8_t count)
 static void
 reset(void)
 {
+    dictation_cancel();
+    dictation_helper = NULL;
     keyboard = (struct kbd){0};
     keyboard.glide_undo_count = 4;
     glide_learning = (struct glide_learning_sink){.fd = -1};
@@ -1893,6 +1902,39 @@ test_compose_layout_lifecycle_reset_restores_previous_layout(void)
 int
 main(void)
 {
+    reset();
+    struct key space = {.type = Code, .code = KEY_SPACE};
+    dictation_helper = "/test/dictation";
+    assert(dictation_begin(&space, 7, false));
+    assert(key_presses == 0);
+    assert(!dictation_release(8, false, 5));
+    assert(dictation_release(7, false, 6));
+    assert(activated_key == &space && activated_keys == 1);
+    assert(dictation_key == NULL);
+    keyboard.mods = Ctrl;
+    assert(!dictation_begin(&space, 7, false));
+    keyboard.mods = Shift;
+    assert(!dictation_begin(&space, 7, false));
+    keyboard.mods = NoMod;
+    assert(dictation_begin(&space, 9, true));
+    dictation_cancel();
+    assert(!dictation_key && !dictation_held);
+    dictation_helper = "/bin/cat";
+    assert(dictation_begin(&space, 9, true));
+    keyboard.glide_undo_count = 6;
+    dictation_deadline = 0;
+    dictation_tick();
+    assert(dictation_pid > 0 && keyboard.glide_undo_count == 0);
+    assert(dictation_release(9, true, 8));
+    assert(dictation_control == -1 && !dictation_held);
+    int helper_status;
+    assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
+    assert(WIFEXITED(helper_status) && WEXITSTATUS(helper_status) == 0);
+    dictation_pid = 0;
+    dictation_cancel();
+    assert(dictation_begin(&space, 9, true));
+    wl_pointer_leave(NULL, NULL, 0, NULL);
+    assert(!dictation_key);
     expect_final_redraw(false, ModSwipeGlide, "helo");
     expect_final_redraw(true, ModSwipeGlide, "helo");
     expect_final_redraw(false, ModSwipeGlideCandidate, "helo");
