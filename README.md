@@ -186,7 +186,9 @@ possible.
 
 `--dictation-helper /absolute/path` enables platform dictation. A short
 unmodified Space tap remains Space. Holding for 400 ms runs the helper and
-shows Listening; release closes its standard input to finish. Moving off Space
+shows Starting. The helper writes a single `R` byte to stdout after retaining
+its first PCM sample; only that acknowledgment shows Listening. Silence is
+valid captured audio. Release closes its standard input to finish. Moving off Space
 before the hold starts cancels it. Touch cancellation or hiding the keyboard
 terminates the helper. Modified Space retains its ordinary behavior.
 

@@ -30,7 +30,9 @@ Cancelled or horizontally out-of-band drags do not activate. The band reserves
 
 *--dictation-helper* /absolute/path
 	Enable hold-Space dictation through a platform helper. A short unmodified
-	Space tap stays Space; a 400 ms hold starts the helper and shows Listening.
+	Space tap stays Space; a 400 ms hold starts the helper and shows Starting.
+	The helper writes R to stdout only after retaining its first PCM sample;
+	that acknowledgment shows Listening.
 	Release closes its stdin to stop capture and finalize text. Moving off Space
 	before activation cancels. Touch cancellation or keyboard hiding sends
 	SIGTERM to cancel. Modified Space is unchanged. The helper owns microphone,

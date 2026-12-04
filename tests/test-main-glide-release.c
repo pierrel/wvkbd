@@ -10,6 +10,7 @@
 #undef main
 
 static int virtual_keyboard;
+static char dictation_label[32];
 static unsigned int emitted_words;
 static unsigned int candidate_commits;
 static unsigned int candidate_clears;
@@ -464,7 +465,7 @@ kbd_show_key_status(struct kbd *kb, struct key *key, const char *label)
 {
     (void)kb;
     (void)key;
-    (void)label;
+    snprintf(dictation_label, sizeof(dictation_label), "%s", label);
 }
 void
 kbd_show_popup_feedback(struct kbd *kb, struct key *key, const char *label)
@@ -1960,6 +1961,16 @@ main(void)
     dictation_deadline = 0;
     dictation_tick();
     assert(dictation_pid > 0 && keyboard.glide_undo_count == 0);
+    assert(strcmp(dictation_label, "Starting") == 0);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Starting") == 0);
+    /* Cat echoes the actual helper readiness protocol on its control pipe. */
+    assert(write(dictation_control, "R", 1) == 1);
+    struct pollfd ready_fd = {.fd = dictation_status, .events = POLLIN};
+    assert(poll(&ready_fd, 1, 1000) == 1);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Listening") == 0);
+    assert(dictation_status == -1);
     assert(dictation_release(9, true, 8));
     assert(dictation_control == -1 && !dictation_held);
     int helper_status;
@@ -1967,6 +1978,21 @@ main(void)
     assert(WIFEXITED(helper_status) && WEXITSTATUS(helper_status) == 0);
     dictation_pid = 0;
     dictation_cancel();
+    assert(dictation_begin(&space, 9, true));
+    dictation_deadline = 0;
+    dictation_tick();
+    assert(write(dictation_control, "R", 1) == 1);
+    assert(dictation_release(9, true, 9));
+    assert(strcmp(dictation_label, "Finishing") == 0);
+    ready_fd.fd = dictation_status;
+    assert(poll(&ready_fd, 1, 1000) == 1);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Listening") != 0);
+    dictation_cancel();
+    if (dictation_pid > 0) {
+        assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
+        dictation_pid = 0;
+    }
     assert(dictation_begin(&space, 9, true));
     wl_pointer_leave(NULL, NULL, 0, NULL);
     assert(!dictation_key);

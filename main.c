@@ -203,12 +203,14 @@ static void cancel_visibility_input();
 static double visibility_scale();
 
 /* The optional platform helper owns audio and text injection. EOF on its
- * standard input means release/finalize; SIGTERM means cancel. */
+ * standard input means release/finalize; SIGTERM means cancel. The helper
+ * writes R to stdout only after retaining its first PCM sample. */
 static const char *dictation_helper;
 static struct key *dictation_key;
 static int32_t dictation_owner;
 static bool dictation_pointer, dictation_held;
 static int dictation_control = -1;
+static int dictation_status = -1;
 static pid_t dictation_pid;
 static int64_t dictation_deadline;
 
@@ -228,6 +230,9 @@ dictation_cancel(void)
     if (dictation_control >= 0)
         close(dictation_control);
     dictation_control = -1;
+    if (dictation_status >= 0)
+        close(dictation_status);
+    dictation_status = -1;
     dictation_held = false;
     if (dictation_key) {
         kbd_draw_layout(&keyboard);
@@ -288,6 +293,9 @@ dictation_tick(void)
         if (dictation_control >= 0)
             close(dictation_control);
         dictation_control = -1;
+        if (dictation_status >= 0)
+            close(dictation_status);
+        dictation_status = -1;
         if (dictation_key) {
             kbd_show_key_status(&keyboard, dictation_key,
                                 WIFEXITED(status) && WEXITSTATUS(status) == 0
@@ -298,6 +306,17 @@ dictation_tick(void)
         }
     }
     if (dictation_pid > 0) {
+        if (dictation_status >= 0) {
+            char ready;
+            ssize_t count = read(dictation_status, &ready, 1);
+            if (count == 0 || count == 1) {
+                close(dictation_status);
+                dictation_status = -1;
+                if (count == 1 && ready == 'R' && dictation_held &&
+                    dictation_key)
+                    kbd_show_key_status(&keyboard, dictation_key, "Listening");
+            }
+        }
         if (monotonic_ms() >= dictation_deadline)
             kill(dictation_pid, SIGKILL);
         return;
@@ -319,6 +338,18 @@ dictation_tick(void)
         dictation_deadline = monotonic_ms() + 1000;
         return;
     }
+    int status_pipe[2];
+    if (pipe(status_pipe) < 0) {
+        close(control[0]);
+        close(control[1]);
+        dictation_held = false;
+        kbd_show_key_status(&keyboard, dictation_key, "Dictation failed");
+        dictation_deadline = monotonic_ms() + 1000;
+        return;
+    }
+    fcntl(status_pipe[0], F_SETFD, FD_CLOEXEC);
+    fcntl(status_pipe[1], F_SETFD, FD_CLOEXEC);
+    fcntl(status_pipe[0], F_SETFL, O_NONBLOCK);
     fcntl(control[0], F_SETFD, FD_CLOEXEC);
     fcntl(control[1], F_SETFD, FD_CLOEXEC);
     kbd_clear_glide_undo(&keyboard);
@@ -329,16 +360,21 @@ dictation_tick(void)
         sigemptyset(&empty);
         sigprocmask(SIG_SETMASK, &empty, NULL);
         close(control[1]);
+        close(status_pipe[0]);
         if (dup2(control[0], STDIN_FILENO) < 0 ||
+            dup2(status_pipe[1], STDOUT_FILENO) < 0 ||
             prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != parent)
             _exit(125);
         close(control[0]);
+        close(status_pipe[1]);
         execl(dictation_helper, dictation_helper, (char *)NULL);
         _exit(125);
     }
     close(control[0]);
+    close(status_pipe[1]);
     if (dictation_pid < 0) {
         close(control[1]);
+        close(status_pipe[0]);
         dictation_pid = 0;
         dictation_held = false;
         kbd_show_key_status(&keyboard, dictation_key, "Dictation failed");
@@ -346,10 +382,11 @@ dictation_tick(void)
         return;
     }
     dictation_control = control[1];
+    dictation_status = status_pipe[0];
     /* Hard overall cutoff, including capture and finalization. An overrun is
      * a visible failure; already inserted text is retained by the helper. */
     dictation_deadline = monotonic_ms() + 70000;
-    kbd_show_key_status(&keyboard, dictation_key, "Listening");
+    kbd_show_key_status(&keyboard, dictation_key, "Starting");
 }
 
 static void
