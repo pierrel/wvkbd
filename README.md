@@ -202,5 +202,7 @@ allowance plus 40 seconds to finish; release or the first `F` starts its own
 Exit 0 shows Done; 2–8 respectively show Speech changed, Speech timeout,
 Speech busy, Mic failed, Focus changed, Speech too slow, or Speech failed.
 Exit 9 means finalized with a lexical recognition revision in already typed
-context: Done; check text. Case/punctuation changes alone do not trigger it.
+context or an ambiguous changed boundary word: Done; check text. The latter
+is retained rather than dropping possible new speech. Case/punctuation changes
+alone do not trigger it.
 Typed text is never rewritten. Unknown/signaled failure shows Dictation failed. Keyboard input waits for exit.

@@ -43,7 +43,8 @@ Cancelled or horizontally out-of-band drags do not activate. The band reserves
 	2–8 show Speech changed, Speech timeout, Speech busy, Mic failed,
 	Focus changed, Speech too slow, or Speech failed. Other failures show
 	Dictation failed. Exit 9 is a completion warning, Done; check text, for a
-	lexical revision of already typed context. Case/punctuation changes alone
+	lexical revision or ambiguous changed boundary word retained as possible
+	new speech. Case/punctuation changes alone
 	do not trigger it; typed text is never rewritten. Keyboard input waits for exit.
 
 *-D*
