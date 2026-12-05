@@ -1900,9 +1900,36 @@ test_compose_layout_lifecycle_reset_restores_previous_layout(void)
     assert(surface_flips == 1);
 }
 
+static void
+test_dictation_completion_warning(void)
+{
+    for (int warned = 0; warned < 2; warned++) {
+        reset();
+        struct key space = {.type = Code, .code = KEY_SPACE};
+        dictation_key = &space;
+        dictation_held = true;
+        dictation_pid = fork();
+        assert(dictation_pid >= 0);
+        if (!dictation_pid) {
+            if (warned)
+                _exit(9);
+            raise(SIGTERM);
+            _exit(125);
+        }
+        siginfo_t info;
+        assert(waitid(P_PID, dictation_pid, &info, WEXITED | WNOWAIT) == 0);
+        dictation_tick();
+        assert(dictation_pid == 0);
+        assert(strcmp(dictation_label,
+                      warned ? "Done; check text" : "Dictation failed") == 0);
+        dictation_cancel();
+    }
+}
+
 int
 main(void)
 {
+    test_dictation_completion_warning();
     for (int pointer_case = 0; pointer_case < 2; pointer_case++) {
         int keyboard_surface, control_surface;
         struct key space = {.type = Code, .code = KEY_SPACE};

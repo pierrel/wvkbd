@@ -42,7 +42,9 @@ Cancelled or horizontally out-of-band drags do not activate. The band reserves
 	Duplicate/late statuses cannot extend these bounds. Exit 0 shows Done;
 	2–8 show Speech changed, Speech timeout, Speech busy, Mic failed,
 	Focus changed, Speech too slow, or Speech failed. Other failures show
-	Dictation failed. Keyboard input waits for helper exit.
+	Dictation failed. Exit 9 is a completion warning, Done; check text, for a
+	lexical revision of already typed context. Case/punctuation changes alone
+	do not trigger it; typed text is never rewritten. Keyboard input waits for exit.
 
 *-D*
 	enable debug mode.

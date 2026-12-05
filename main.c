@@ -327,6 +327,9 @@ dictation_tick(void)
                 case 8:
                     label = "Speech failed";
                     break;
+                case 9:
+                    label = "Done; check text";
+                    break;
                 }
             }
             kbd_show_key_status(&keyboard, dictation_key, label);

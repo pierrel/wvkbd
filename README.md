@@ -201,4 +201,6 @@ allowance plus 40 seconds to finish; release or the first `F` starts its own
 40-second finalization watchdog. Duplicate/late statuses cannot renew it.
 Exit 0 shows Done; 2–8 respectively show Speech changed, Speech timeout,
 Speech busy, Mic failed, Focus changed, Speech too slow, or Speech failed.
-Unknown/signaled failure shows Dictation failed. Keyboard input waits for exit.
+Exit 9 means finalized with a lexical recognition revision in already typed
+context: Done; check text. Case/punctuation changes alone do not trigger it.
+Typed text is never rewritten. Unknown/signaled failure shows Dictation failed. Keyboard input waits for exit.
