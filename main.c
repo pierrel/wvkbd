@@ -300,7 +300,19 @@ dictation_tick(void)
     int status;
     pid_t result;
     /* The launcher may also leave its private learning collector as a child. */
-    while ((result = waitpid(-1, &status, WNOHANG)) > 0) {
+    for (;;) {
+        siginfo_t exited = {0};
+        if (waitid(P_ALL, 0, &exited, WEXITED | WNOHANG | WNOWAIT) < 0 ||
+            !exited.si_pid)
+            break;
+        result = exited.si_pid;
+        /* The unreaped leader pins this group ID while descendants are killed.
+         * Never fall back to signalling the PID of an already finished helper.
+         */
+        if (result == dictation_pid)
+            kill(-dictation_pid, SIGKILL);
+        if (waitpid(result, &status, WNOHANG) != result)
+            break;
         if (result != dictation_pid)
             continue;
         dictation_pid = 0;

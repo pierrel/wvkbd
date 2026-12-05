@@ -41,7 +41,8 @@ Cancelled or horizontally out-of-band drags do not activate. The band reserves
 	plus 40 seconds. Release or first F allows 40 seconds to finalize.
 	Duplicate/late statuses cannot extend these bounds. The helper runs in its
 	own process group; cancellation sends TERM and expiry sends KILL to that
-	group, including recorder descendants. Exit 0 shows Done;
+	group, including recorder descendants. Remaining descendants are killed
+	before the finished helper is reaped. Exit 0 shows Done;
 	2–8 show Speech changed, Speech timeout, Speech busy, Mic failed,
 	Focus changed, Speech too slow, or Speech failed. Other failures show
 	Dictation failed. Exit 9 is a completion warning, Done; check text, for a

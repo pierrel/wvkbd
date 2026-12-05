@@ -1938,6 +1938,78 @@ test_dictation_ignores_non_owner_touch_motion(void)
 }
 
 static void
+test_dictation_reaps_unrelated_child_without_stopping_helper(void)
+{
+    reset();
+    struct key space = {.type = Code, .code = KEY_SPACE};
+    dictation_helper = "/bin/cat";
+    assert(dictation_begin(&space, 7, false));
+    dictation_deadline = 0;
+    dictation_tick();
+    pid_t helper = dictation_pid;
+    pid_t collector = fork();
+    assert(collector >= 0);
+    if (!collector)
+        _exit(0);
+    siginfo_t info;
+    assert(waitid(P_PID, collector, &info, WEXITED | WNOWAIT) == 0);
+    dictation_tick();
+    int status;
+    assert(waitpid(collector, &status, WNOHANG) == -1 && errno == ECHILD);
+    assert(dictation_pid == helper && kill(helper, 0) == 0);
+    dictation_cancel();
+    assert(waitpid(helper, &status, 0) == helper);
+    dictation_pid = 0;
+}
+
+static void
+test_dictation_reap_closes_remaining_descendants(void)
+{
+    reset();
+    int alive[2];
+    assert(pipe(alive) == 0);
+    struct key space = {.type = Code, .code = KEY_SPACE};
+    dictation_key = &space;
+    dictation_pid = fork();
+    assert(dictation_pid >= 0);
+    if (!dictation_pid) {
+        close(alive[0]);
+        alarm(5);
+        if (setpgid(0, 0) < 0)
+            _exit(125);
+        pid_t descendant = fork();
+        if (descendant < 0)
+            _exit(125);
+        if (!descendant) {
+            alarm(5);
+            if (write(alive[1], "R", 1) != 1)
+                _exit(125);
+            for (;;)
+                pause();
+        }
+        raise(SIGTERM); /* Only the helper fails; recorder-like child stays
+                           alive. */
+        _exit(125);
+    }
+    close(alive[1]);
+    struct pollfd ready = {.fd = alive[0], .events = POLLIN};
+    assert(poll(&ready, 1, 1000) == 1);
+    char byte;
+    assert(read(alive[0], &byte, 1) == 1);
+    siginfo_t info;
+    assert(waitid(P_PID, dictation_pid, &info, WEXITED | WNOWAIT) == 0);
+    dictation_tick();
+    assert(dictation_pid == 0 &&
+           strcmp(dictation_label, "Dictation failed") == 0);
+    /* Reaping the leader must still terminate every descendant holding the
+     * pipe. */
+    assert(poll(&ready, 1, 1000) == 1);
+    assert(read(alive[0], &byte, 1) == 0);
+    close(alive[0]);
+    dictation_cancel();
+}
+
+static void
 test_dictation_descendant_cleanup(void)
 {
     for (int scenario = 0; scenario < 3; scenario++) {
@@ -2020,6 +2092,8 @@ test_dictation_completion_warning(void)
 int
 main(void)
 {
+    test_dictation_reaps_unrelated_child_without_stopping_helper();
+    test_dictation_reap_closes_remaining_descendants();
     test_dictation_ignores_non_owner_touch_motion();
     test_dictation_descendant_cleanup();
     test_dictation_completion_warning();

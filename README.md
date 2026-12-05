@@ -200,7 +200,8 @@ Startup has a 20-second watchdog. The first `R` grants a five-minute speaking
 allowance plus 40 seconds to finish; release or the first `F` starts its own
 40-second finalization watchdog. Duplicate/late statuses cannot renew it.
 The helper runs in its own process group: cancellation sends TERM and watchdog
-expiry sends KILL to that group, including recorder descendants.
+expiry sends KILL to that group, including recorder descendants. Remaining
+descendants are also killed before the finished helper is reaped.
 Exit 0 shows Done; 2–8 respectively show Speech changed, Speech timeout,
 Speech busy, Mic failed, Focus changed, Speech too slow, or Speech failed.
 Exit 9 means finalized with a lexical recognition revision in already typed
