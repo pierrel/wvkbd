@@ -10,6 +10,7 @@
 #undef main
 
 static int virtual_keyboard;
+static char dictation_label[32];
 static unsigned int emitted_words;
 static unsigned int candidate_commits;
 static unsigned int candidate_clears;
@@ -460,6 +461,13 @@ kbd_show_key_feedback(struct kbd *kb, struct key *key, const char *prefix)
              prefix ? prefix : "");
 }
 void
+kbd_show_key_status(struct kbd *kb, struct key *key, const char *label)
+{
+    (void)kb;
+    (void)key;
+    snprintf(dictation_label, sizeof(dictation_label), "%s", label);
+}
+void
 kbd_show_popup_feedback(struct kbd *kb, struct key *key, const char *label)
 {
     (void)key;
@@ -525,6 +533,8 @@ kbd_resize(struct kbd *kb, struct layout *layouts, uint8_t count)
 static void
 reset(void)
 {
+    dictation_cancel();
+    dictation_helper = NULL;
     keyboard = (struct kbd){0};
     keyboard.glide_undo_count = 4;
     glide_learning = (struct glide_learning_sink){.fd = -1};
@@ -1890,9 +1900,360 @@ test_compose_layout_lifecycle_reset_restores_previous_layout(void)
     assert(surface_flips == 1);
 }
 
+static void
+test_dictation_ignores_non_owner_touch_motion(void)
+{
+    for (int phase = 0; phase < 4; phase++) {
+        reset();
+        int keyboard_surface, control_surface;
+        prepare_visibility_surfaces(&keyboard_surface, &control_surface);
+        popup_xdg_surface_configured = true;
+        mod_swipe_enabled = false;
+        struct key space = {.type = Code, .code = KEY_SPACE};
+        dictation_helper = "/bin/cat";
+        assert(dictation_begin(&space, 7, false));
+        if (phase) {
+            dictation_deadline = 0;
+            dictation_tick();
+        }
+        if (phase == 2)
+            assert(dictation_release(7, false, 2));
+        if (phase == 3)
+            dictation_cancel(); /* Key gone, helper still awaiting reaping. */
+        char prior_label[sizeof(dictation_label)];
+        memcpy(prior_label, dictation_label, sizeof(prior_label));
+        wl_touch_down(NULL, NULL, 0, 3, draw_surf.surf, 8,
+                      wl_fixed_from_int(50), wl_fixed_from_int(50));
+        wl_touch_motion(NULL, NULL, 4, 8, wl_fixed_from_int(60),
+                        wl_fixed_from_int(60));
+        assert(key_motions == 0);
+        assert(memcmp(prior_label, dictation_label, sizeof(prior_label)) == 0);
+        dictation_cancel();
+        if (dictation_pid > 0) {
+            int status;
+            assert(waitpid(dictation_pid, &status, 0) == dictation_pid);
+            dictation_pid = 0;
+        }
+    }
+}
+
+static void
+test_dictation_reaps_unrelated_child_without_stopping_helper(void)
+{
+    reset();
+    struct key space = {.type = Code, .code = KEY_SPACE};
+    dictation_helper = "/bin/cat";
+    assert(dictation_begin(&space, 7, false));
+    dictation_deadline = 0;
+    dictation_tick();
+    pid_t helper = dictation_pid;
+    pid_t collector = fork();
+    assert(collector >= 0);
+    if (!collector)
+        _exit(0);
+    siginfo_t info;
+    assert(waitid(P_PID, collector, &info, WEXITED | WNOWAIT) == 0);
+    dictation_tick();
+    int status;
+    assert(waitpid(collector, &status, WNOHANG) == -1 && errno == ECHILD);
+    assert(dictation_pid == helper && kill(helper, 0) == 0);
+    dictation_cancel();
+    assert(waitpid(helper, &status, 0) == helper);
+    dictation_pid = 0;
+}
+
+static void
+test_dictation_reap_closes_remaining_descendants(void)
+{
+    reset();
+    int alive[2];
+    assert(pipe(alive) == 0);
+    struct key space = {.type = Code, .code = KEY_SPACE};
+    dictation_key = &space;
+    dictation_pid = fork();
+    assert(dictation_pid >= 0);
+    if (!dictation_pid) {
+        close(alive[0]);
+        alarm(5);
+        if (setpgid(0, 0) < 0)
+            _exit(125);
+        pid_t descendant = fork();
+        if (descendant < 0)
+            _exit(125);
+        if (!descendant) {
+            alarm(5);
+            if (write(alive[1], "R", 1) != 1)
+                _exit(125);
+            for (;;)
+                pause();
+        }
+        raise(SIGTERM); /* Only the helper fails; recorder-like child stays
+                           alive. */
+        _exit(125);
+    }
+    close(alive[1]);
+    struct pollfd ready = {.fd = alive[0], .events = POLLIN};
+    assert(poll(&ready, 1, 1000) == 1);
+    char byte;
+    assert(read(alive[0], &byte, 1) == 1);
+    siginfo_t info;
+    assert(waitid(P_PID, dictation_pid, &info, WEXITED | WNOWAIT) == 0);
+    dictation_tick();
+    assert(dictation_pid == 0 &&
+           strcmp(dictation_label, "Dictation failed") == 0);
+    /* Reaping the leader must still terminate every descendant holding the
+     * pipe. */
+    assert(poll(&ready, 1, 1000) == 1);
+    assert(read(alive[0], &byte, 1) == 0);
+    close(alive[0]);
+    dictation_cancel();
+}
+
+static void
+test_dictation_descendant_cleanup(void)
+{
+    for (int scenario = 0; scenario < 3; scenario++) {
+        reset();
+        int alive[2];
+        assert(pipe(alive) == 0);
+        dictation_pid = fork();
+        assert(dictation_pid >= 0);
+        if (!dictation_pid) {
+            close(alive[0]);
+            alarm(
+                5); /* Bound fixture lifetime even if its parent test aborts. */
+            if (scenario < 2) {
+                if (setpgid(0, 0) < 0)
+                    _exit(125);
+                pid_t descendant = fork();
+                if (descendant < 0)
+                    _exit(125);
+                if (!descendant) {
+                    alarm(5);
+                    if (write(alive[1], "R", 1) != 1)
+                        _exit(125);
+                }
+            } else if (write(alive[1], "R", 1) != 1) {
+                _exit(125);
+            }
+            for (;;)
+                pause();
+        }
+        close(alive[1]);
+        struct pollfd ready = {.fd = alive[0], .events = POLLIN};
+        assert(poll(&ready, 1, 1000) == 1);
+        char byte;
+        assert(read(alive[0], &byte, 1) == 1);
+        if (scenario == 1) {
+            dictation_deadline = 0;
+            dictation_tick();
+        } else {
+            dictation_cancel();
+        }
+        /* Both processes hold the pipe: EOF proves the descendant also closed.
+         */
+        assert(poll(&ready, 1, 1000) == 1);
+        assert(read(alive[0], &byte, 1) == 0);
+        close(alive[0]);
+        int status;
+        assert(waitpid(dictation_pid, &status, 0) == dictation_pid);
+        assert(WIFSIGNALED(status));
+        assert(WTERMSIG(status) == (scenario == 1 ? SIGKILL : SIGTERM));
+        dictation_pid = 0;
+    }
+}
+
+static void
+test_dictation_completion_warning(void)
+{
+    for (int warned = 0; warned < 2; warned++) {
+        reset();
+        struct key space = {.type = Code, .code = KEY_SPACE};
+        dictation_key = &space;
+        dictation_held = true;
+        dictation_pid = fork();
+        assert(dictation_pid >= 0);
+        if (!dictation_pid) {
+            if (warned)
+                _exit(9);
+            raise(SIGTERM);
+            _exit(125);
+        }
+        siginfo_t info;
+        assert(waitid(P_PID, dictation_pid, &info, WEXITED | WNOWAIT) == 0);
+        dictation_tick();
+        assert(dictation_pid == 0);
+        assert(strcmp(dictation_label,
+                      warned ? "Done; check text" : "Dictation failed") == 0);
+        dictation_cancel();
+    }
+}
+
 int
 main(void)
 {
+    test_dictation_reaps_unrelated_child_without_stopping_helper();
+    test_dictation_reap_closes_remaining_descendants();
+    test_dictation_ignores_non_owner_touch_motion();
+    test_dictation_descendant_cleanup();
+    test_dictation_completion_warning();
+    for (int pointer_case = 0; pointer_case < 2; pointer_case++) {
+        int keyboard_surface, control_surface;
+        struct key space = {.type = Code, .code = KEY_SPACE};
+        reset();
+        prepare_visibility_surfaces(&keyboard_surface, &control_surface);
+        dictation_helper = "/bin/cat";
+        assert(dictation_begin(&space, pointer_case ? 272 : 7, pointer_case));
+        dictation_deadline = 0;
+        dictation_tick();
+        assert(dictation_pid > 0);
+        if (pointer_case) {
+            assert(dictation_release(272, true, 1));
+            wl_pointer_enter(NULL, NULL, 0, visibility_draw_surf.surf,
+                             wl_fixed_from_int(10), wl_fixed_from_int(10));
+            wl_pointer_button(NULL, NULL, 0, 2, 272,
+                              WL_POINTER_BUTTON_STATE_PRESSED);
+            assert(visibility_input.owner == VisibilityInputPointer);
+            wl_pointer_motion(NULL, NULL, 3, wl_fixed_from_int(10),
+                              wl_fixed_from_int(60));
+            wl_pointer_button(NULL, NULL, 0, 4, 272,
+                              WL_POINTER_BUTTON_STATE_RELEASED);
+        } else {
+            wl_touch_down(NULL, NULL, 0, 2, visibility_draw_surf.surf, 8,
+                          wl_fixed_from_int(10), wl_fixed_from_int(10));
+            assert(visibility_input.owner == VisibilityInputTouch);
+            wl_touch_motion(NULL, NULL, 3, 8, wl_fixed_from_int(10),
+                            wl_fixed_from_int(60));
+            wl_touch_up(NULL, NULL, 0, 4, 8);
+        }
+        assert(!dictation_key && !dictation_held && dictation_control == -1);
+        assert(visibility == VisibilityCollapsed);
+        int status;
+        assert(waitpid(dictation_pid, &status, 0) == dictation_pid);
+        dictation_pid = 0;
+    }
+    reset();
+    struct key space = {.type = Code, .code = KEY_SPACE};
+    dictation_helper = "/test/dictation";
+    assert(dictation_begin(&space, 7, false));
+    assert(key_presses == 0);
+    assert(!dictation_release(8, false, 5));
+    assert(dictation_release(7, false, 6));
+    assert(activated_key == &space && activated_keys == 1);
+    assert(dictation_key == NULL);
+    keyboard.mods = Ctrl;
+    assert(!dictation_begin(&space, 7, false));
+    keyboard.mods = Shift;
+    assert(!dictation_begin(&space, 7, false));
+    keyboard.mods = NoMod;
+    assert(dictation_begin(&space, 9, true));
+    dictation_cancel();
+    assert(!dictation_key && !dictation_held);
+    dictation_helper = "/bin/cat";
+    assert(dictation_begin(&space, 9, true));
+    keyboard.glide_undo_count = 6;
+    dictation_deadline = 0;
+    dictation_tick();
+    assert(dictation_pid > 0 && keyboard.glide_undo_count == 0);
+    /* Parent-side setup is complete before any readiness or release event. */
+    assert(getpgid(dictation_pid) == dictation_pid);
+    assert(strcmp(dictation_label, "Starting") == 0);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Starting") == 0);
+    /* Cat echoes the actual helper readiness protocol on its control pipe. */
+    assert(write(dictation_control, "R", 1) == 1);
+    struct pollfd ready_fd = {.fd = dictation_status, .events = POLLIN};
+    assert(poll(&ready_fd, 1, 1000) == 1);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Listening") == 0);
+    assert(getpgid(dictation_pid) == dictation_pid);
+    assert(dictation_status >= 0);
+    assert(dictation_deadline - monotonic_ms() > 339900);
+    int64_t first_ready_deadline = dictation_deadline;
+    assert(write(dictation_control, "R", 1) == 1);
+    assert(poll(&ready_fd, 1, 1000) == 1);
+    dictation_tick();
+    assert(dictation_deadline == first_ready_deadline);
+    assert(dictation_release(9, true, 8));
+    assert(dictation_control == -1 && !dictation_held);
+    assert(dictation_deadline - monotonic_ms() > 39900);
+    int helper_status;
+    assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
+    assert(WIFEXITED(helper_status) && WEXITSTATUS(helper_status) == 0);
+    dictation_pid = 0;
+    dictation_cancel();
+    assert(dictation_begin(&space, 9, true));
+    dictation_deadline = 0;
+    dictation_tick();
+    assert(write(dictation_control, "R", 1) == 1);
+    assert(dictation_release(9, true, 9));
+    assert(strcmp(dictation_label, "Finishing") == 0);
+    ready_fd.fd = dictation_status;
+    assert(poll(&ready_fd, 1, 1000) == 1);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Listening") != 0);
+    dictation_cancel();
+    if (dictation_pid > 0) {
+        assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
+        dictation_pid = 0;
+    }
+    assert(dictation_begin(&space, 9, true));
+    dictation_deadline = 0;
+    dictation_tick();
+    assert(write(dictation_control, "RFF", 3) == 3);
+    ready_fd.fd = dictation_status;
+    assert(poll(&ready_fd, 1, 1000) == 1);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Listening") == 0);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Finishing") == 0);
+    int64_t finishing_deadline = dictation_deadline;
+    unsigned int prior_activated = activated_keys;
+    assert(dictation_release(9, true, 10));
+    assert(activated_keys == prior_activated);
+    dictation_tick();
+    assert(dictation_deadline == finishing_deadline || !dictation_pid);
+    dictation_cancel();
+    if (dictation_pid > 0) {
+        assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
+        dictation_pid = 0;
+    }
+    /* Expired startup/Listening allowances cannot be rescued by release or R/F.
+     */
+    for (int expired_event = 0; expired_event < 3; ++expired_event) {
+        assert(dictation_begin(&space, 9, true));
+        dictation_deadline = 0;
+        dictation_tick();
+        if (expired_event) {
+            assert(write(dictation_control, expired_event == 1 ? "R" : "F",
+                         1) == 1);
+            ready_fd.fd = dictation_status;
+            assert(poll(&ready_fd, 1, 1000) == 1);
+        }
+        dictation_deadline = 0;
+        if (!expired_event) {
+            assert(dictation_release(9, true, 11));
+            assert(dictation_deadline == 0);
+        }
+        dictation_tick();
+        if (!dictation_pid) {
+            assert(!expired_event);
+            dictation_cancel();
+            continue;
+        }
+        assert(dictation_deadline == 0);
+        assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
+        /* Release may let cat exit normally; status arrivals must hit watchdog.
+         */
+        if (expired_event)
+            assert(WIFSIGNALED(helper_status) &&
+                   WTERMSIG(helper_status) == SIGKILL);
+        dictation_pid = 0;
+        dictation_cancel();
+    }
+    assert(dictation_begin(&space, 9, true));
+    wl_pointer_leave(NULL, NULL, 0, NULL);
+    assert(!dictation_key);
     expect_final_redraw(false, ModSwipeGlide, "helo");
     expect_final_redraw(true, ModSwipeGlide, "helo");
     expect_final_redraw(false, ModSwipeGlideCandidate, "helo");

@@ -641,6 +641,14 @@ kbd_draw_key(struct kbd *kb, struct key *k, enum key_draw_type type)
 }
 
 void
+kbd_show_key_status(struct kbd *kb, struct key *k, const char *label)
+{
+    kbd_draw_key_label(kb, k, Press, label);
+    drwsurf_flip(kb->surf);
+    drwsurf_flip(kb->popup_surf);
+}
+
+void
 kbd_show_key_feedback(struct kbd *kb, struct key *k, const char *prefix)
 {
     char feedback[64];

@@ -182,3 +182,30 @@ possible.
 * [svkbd](https://tools.suckless.org/x/svkbd/) - A similar project as wvkbd but for X11 rather than Wayland
 * [squeekboard](https://gitlab.gnome.org/World/Phosh/squeekboard) - The virtual keyboard developed for the Librem5 (used
 	by Phosh)
+# Hold Space dictation
+
+`--dictation-helper /absolute/path` enables platform dictation. A short
+unmodified Space tap remains Space. Holding for 400 ms runs the helper and
+shows Starting. The helper writes a single `R` byte to stdout after retaining
+its first PCM sample; only that acknowledgment shows Listening. Silence is
+valid captured audio. Release closes its standard input to finish. Moving off Space
+before the hold starts cancels it. Touch cancellation or hiding the keyboard
+terminates the helper. Modified Space retains its ordinary behavior.
+
+The helper owns microphone capture, transcription, and ordinary text input.
+It must stop recording on stdin EOF, finalize bounded pending text, and exit.
+The helper writes `F` when capture stops, including automatic completion;
+this shows Finishing and consumes the later finger release. SIGTERM means cancel.
+Startup has a 20-second watchdog. The first `R` grants a five-minute speaking
+allowance plus 40 seconds to finish; release or the first `F` starts its own
+40-second finalization watchdog. Duplicate/late statuses cannot renew it.
+The helper runs in its own process group: cancellation sends TERM and watchdog
+expiry sends KILL to that group, including recorder descendants. Remaining
+descendants are also killed before the finished helper is reaped.
+Exit 0 shows Done; 2–8 respectively show Speech changed, Speech timeout,
+Speech busy, Mic failed, Focus changed, Speech too slow, or Speech failed.
+Exit 9 means finalized with a lexical recognition revision in already typed
+context or an ambiguous boundary word: Done; check text. The latter
+is retained rather than dropping possible new speech. Case/punctuation changes
+alone do not trigger it.
+Typed text is never rewritten. Unknown/signaled failure shows Dictation failed. Keyboard input waits for exit.

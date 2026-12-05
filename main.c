@@ -4,12 +4,16 @@
 #include "proto/fractional-scale-v1-client-protocol.h"
 #include "proto/viewporter-client-protocol.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/signalfd.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <poll.h>
 #include <unistd.h>
 #include <wayland-client-protocol.h>
@@ -197,6 +201,274 @@ static void resize_visibility_control();
 static void refresh_visibility_control_scale();
 static void cancel_visibility_input();
 static double visibility_scale();
+
+/* The optional platform helper owns audio and text injection. EOF on its
+ * standard input means release/finalize; group SIGTERM means cancel. Group
+ * SIGKILL at the watchdog also terminates recorder descendants. The helper
+ * writes R after retaining PCM and F when capture ends. Fixed exit categories
+ * expose failure stages without recognition content. */
+static const char *dictation_helper;
+static struct key *dictation_key;
+static int32_t dictation_owner;
+static bool dictation_pointer, dictation_held, dictation_ready;
+static int dictation_control = -1;
+static int dictation_status = -1;
+static pid_t dictation_pid;
+static int64_t dictation_deadline;
+
+static int64_t
+monotonic_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static void
+dictation_signal(int signal)
+{
+    /* The child creates its group before exec; ESRCH covers the pre-group race.
+     */
+    if (dictation_pid > 0 && kill(-dictation_pid, signal) < 0 && errno == ESRCH)
+        kill(dictation_pid, signal);
+}
+
+static void
+dictation_cancel(void)
+{
+    dictation_signal(SIGTERM);
+    if (dictation_control >= 0)
+        close(dictation_control);
+    dictation_control = -1;
+    if (dictation_status >= 0)
+        close(dictation_status);
+    dictation_status = -1;
+    dictation_held = false;
+    if (dictation_key) {
+        kbd_draw_layout(&keyboard);
+        kbd_clear_last_popup(&keyboard);
+        drwsurf_flip(keyboard.surf);
+        drwsurf_flip(keyboard.popup_surf);
+    }
+    dictation_key = NULL;
+}
+
+static bool
+dictation_begin(struct key *key, int32_t owner, bool pointer_input)
+{
+    if (!dictation_helper || !key || key->type != Code ||
+        key->code != KEY_SPACE || keyboard.mods || keyboard.compose ||
+        key->code_mod || dictation_pid > 0)
+        return false;
+    dictation_key = key;
+    dictation_owner = owner;
+    dictation_pointer = pointer_input;
+    dictation_held = true;
+    dictation_ready = false;
+    dictation_deadline = monotonic_ms() + 400;
+    kbd_show_key_status(&keyboard, key, "Hold to speak");
+    return true;
+}
+
+static bool
+dictation_release(int32_t owner, bool pointer_input, uint32_t time)
+{
+    if (!dictation_key || owner != dictation_owner ||
+        pointer_input != dictation_pointer)
+        return false;
+    if (!dictation_held)
+        return true;
+    dictation_held = false;
+    if (dictation_control >= 0) {
+        close(dictation_control);
+        dictation_control = -1;
+        int64_t now = monotonic_ms();
+        if (now < dictation_deadline)
+            dictation_deadline = now + 40000;
+        kbd_show_key_status(&keyboard, dictation_key, "Finishing");
+    } else if (!dictation_pid) {
+        struct key *key = dictation_key;
+        dictation_key = NULL;
+        kbd_activate_key(&keyboard, key, time, NoMod);
+    }
+    return true;
+}
+
+static void
+dictation_tick(void)
+{
+    int status;
+    pid_t result;
+    /* The launcher may also leave its private learning collector as a child. */
+    for (;;) {
+        siginfo_t exited = {0};
+        if (waitid(P_ALL, 0, &exited, WEXITED | WNOHANG | WNOWAIT) < 0 ||
+            !exited.si_pid)
+            break;
+        result = exited.si_pid;
+        /* The unreaped leader pins this group ID while descendants are killed.
+         * Never fall back to signalling the PID of an already finished helper.
+         */
+        if (result == dictation_pid)
+            kill(-dictation_pid, SIGKILL);
+        if (waitpid(result, &status, WNOHANG) != result)
+            break;
+        if (result != dictation_pid)
+            continue;
+        dictation_pid = 0;
+        if (dictation_control >= 0)
+            close(dictation_control);
+        dictation_control = -1;
+        if (dictation_status >= 0)
+            close(dictation_status);
+        dictation_status = -1;
+        if (dictation_key) {
+            const char *label = "Dictation failed";
+            if (WIFEXITED(status)) {
+                switch (WEXITSTATUS(status)) {
+                case 0:
+                    label = "Done";
+                    break;
+                case 2:
+                    label = "Speech changed";
+                    break;
+                case 3:
+                    label = "Speech timeout";
+                    break;
+                case 4:
+                    label = "Speech busy";
+                    break;
+                case 5:
+                    label = "Mic failed";
+                    break;
+                case 6:
+                    label = "Focus changed";
+                    break;
+                case 7:
+                    label = "Speech too slow";
+                    break;
+                case 8:
+                    label = "Speech failed";
+                    break;
+                case 9:
+                    label = "Done; check text";
+                    break;
+                }
+            }
+            kbd_show_key_status(&keyboard, dictation_key, label);
+            dictation_deadline = monotonic_ms() + 1000;
+            dictation_held = false;
+        }
+    }
+    if (dictation_pid > 0) {
+        int64_t now = monotonic_ms();
+        if (dictation_status >= 0) {
+            char ready;
+            ssize_t count = read(dictation_status, &ready, 1);
+            if (count == 0) {
+                close(dictation_status);
+                dictation_status = -1;
+            } else if (count == 1 && dictation_key && dictation_control >= 0 &&
+                       now < dictation_deadline) {
+                if (ready == 'R' && dictation_held && !dictation_ready) {
+                    dictation_ready = true;
+                    dictation_deadline = now + 340000;
+                    kbd_show_key_status(&keyboard, dictation_key, "Listening");
+                } else if (ready == 'F') {
+                    close(dictation_control);
+                    dictation_control = -1;
+                    dictation_held = false;
+                    dictation_deadline = now + 40000;
+                    kbd_show_key_status(&keyboard, dictation_key, "Finishing");
+                }
+            }
+        }
+        if (monotonic_ms() >= dictation_deadline)
+            dictation_signal(SIGKILL);
+        return;
+    }
+    if (!dictation_key || monotonic_ms() < dictation_deadline)
+        return;
+    if (!dictation_held) {
+        dictation_key = NULL;
+        kbd_draw_layout(&keyboard);
+        kbd_clear_last_popup(&keyboard);
+        drwsurf_flip(keyboard.surf);
+        drwsurf_flip(keyboard.popup_surf);
+        return;
+    }
+    int control[2];
+    if (pipe(control) < 0) {
+        dictation_held = false;
+        kbd_show_key_status(&keyboard, dictation_key, "Dictation failed");
+        dictation_deadline = monotonic_ms() + 1000;
+        return;
+    }
+    int status_pipe[2];
+    if (pipe(status_pipe) < 0) {
+        close(control[0]);
+        close(control[1]);
+        dictation_held = false;
+        kbd_show_key_status(&keyboard, dictation_key, "Dictation failed");
+        dictation_deadline = monotonic_ms() + 1000;
+        return;
+    }
+    fcntl(status_pipe[0], F_SETFD, FD_CLOEXEC);
+    fcntl(status_pipe[1], F_SETFD, FD_CLOEXEC);
+    fcntl(status_pipe[0], F_SETFL, O_NONBLOCK);
+    fcntl(control[0], F_SETFD, FD_CLOEXEC);
+    fcntl(control[1], F_SETFD, FD_CLOEXEC);
+    kbd_clear_glide_undo(&keyboard);
+    pid_t parent = getpid();
+    dictation_pid = fork();
+    if (dictation_pid == 0) {
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
+        close(control[1]);
+        close(status_pipe[0]);
+        if (setpgid(0, 0) < 0 || dup2(control[0], STDIN_FILENO) < 0 ||
+            dup2(status_pipe[1], STDOUT_FILENO) < 0 ||
+            prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != parent)
+            _exit(125);
+        close(control[0]);
+        close(status_pipe[1]);
+        execl(dictation_helper, dictation_helper, (char *)NULL);
+        _exit(125);
+    }
+    /* Both sides set the group: cancellation must not race group creation.
+     * EACCES means the child already exec'd after its own successful setup;
+     * ESRCH means it has already exited. Other errors fail startup. */
+    if (dictation_pid > 0 && setpgid(dictation_pid, dictation_pid) < 0 &&
+        errno != EACCES && errno != ESRCH) {
+        kill(-dictation_pid, SIGKILL);
+        kill(dictation_pid, SIGKILL);
+        close(control[0]);
+        close(control[1]);
+        close(status_pipe[0]);
+        close(status_pipe[1]);
+        dictation_held = false;
+        kbd_show_key_status(&keyboard, dictation_key, "Dictation failed");
+        dictation_deadline = monotonic_ms() + 1000;
+        return;
+    }
+    close(control[0]);
+    close(status_pipe[1]);
+    if (dictation_pid < 0) {
+        close(control[1]);
+        close(status_pipe[0]);
+        dictation_pid = 0;
+        dictation_held = false;
+        kbd_show_key_status(&keyboard, dictation_key, "Dictation failed");
+        dictation_deadline = monotonic_ms() + 1000;
+        return;
+    }
+    dictation_control = control[1];
+    dictation_status = status_pipe[0];
+    /* Startup, speaking and finalization have separate bounded lifetimes. */
+    dictation_deadline = monotonic_ms() + 20000;
+    kbd_show_key_status(&keyboard, dictation_key, "Starting");
+}
 
 static void
 draw_glide_trace(void)
@@ -407,6 +679,8 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
         }
         return;
     }
+    if (dictation_key || dictation_pid > 0)
+        return;
     if (visibility_input.owner != VisibilityInputNone) {
         return;
     }
@@ -429,6 +703,8 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
                    ? kbd_get_key(&keyboard, touch_x, touch_y)
                    : NULL;
     if (next_key) {
+        if (dictation_begin(next_key, id, false))
+            return;
         if (kbd_key_changes_interpretation(&keyboard, next_key)) {
             kbd_activate_key(&keyboard, next_key, time, NoMod);
             return;
@@ -467,6 +743,8 @@ wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
     struct mod_swipe_result result;
 
     last_input_time = time;
+    if (dictation_release(id, false, time))
+        return;
     if (visibility_input.owner == VisibilityInputTouch) {
         bool activate;
 
@@ -568,6 +846,17 @@ wl_touch_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
     int32_t touch_y = wl_fixed_to_int(y);
 
     last_input_time = time;
+    if (dictation_key && !dictation_pointer && dictation_owner == id) {
+        if (!dictation_pid && dictation_held &&
+            (touch_x < (int32_t)dictation_key->x ||
+             touch_y < (int32_t)dictation_key->y ||
+             touch_x >= (int32_t)(dictation_key->x + dictation_key->w) ||
+             touch_y >= (int32_t)(dictation_key->y + dictation_key->h))) {
+            dictation_cancel();
+            finish_deferred_gesture();
+        }
+        return;
+    }
     if (visibility_input.owner == VisibilityInputTouch) {
         if (visibility_input.token != (uint32_t)id) {
             return;
@@ -583,6 +872,8 @@ wl_touch_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
     if (visibility_input.owner != VisibilityInputNone) {
         return;
     }
+    if (dictation_key || dictation_pid > 0)
+        return;
     if (!popup_xdg_surface_configured) {
         return;
     }
@@ -691,6 +982,8 @@ void
 wl_pointer_leave(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
                  struct wl_surface *surface)
 {
+    if (dictation_key && dictation_pointer && !dictation_pid && dictation_held)
+        dictation_cancel();
     if (visibility_is_control_surface(surface)) {
         pointer_on_visibility = false;
         pointer_inside_visibility = false;
@@ -716,6 +1009,15 @@ wl_pointer_motion(void *data, struct wl_pointer *wl_pointer, uint32_t time,
     last_input_time = time;
     cur_x = wl_fixed_to_int(surface_x);
     cur_y = wl_fixed_to_int(surface_y);
+    if (dictation_key && dictation_pointer && !dictation_pid &&
+        dictation_held &&
+        (cur_x < (int32_t)dictation_key->x ||
+         cur_y < (int32_t)dictation_key->y ||
+         cur_x >= (int32_t)(dictation_key->x + dictation_key->w) ||
+         cur_y >= (int32_t)(dictation_key->y + dictation_key->h))) {
+        dictation_cancel();
+        return;
+    }
     pointer_inside_visibility =
         pointer_on_visibility &&
         visibility_fixed_point_inside(surface_x, surface_y);
@@ -764,6 +1066,11 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
     }
     pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
     last_input_time = time;
+    if (!pressed && dictation_release((int32_t)button, true, time))
+        return;
+    if ((dictation_key || dictation_pid > 0) && !pointer_on_visibility &&
+        visibility_input.owner != VisibilityInputPointer)
+        return;
     if (visibility_input.owner == VisibilityInputPointer) {
         bool activate;
 
@@ -833,6 +1140,8 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
     next_key = pointer_x >= 0 && pointer_y >= 0
                    ? kbd_get_key(&keyboard, pointer_x, pointer_y)
                    : NULL;
+    if (dictation_begin(next_key, (int32_t)button, true))
+        return;
     if (next_key && kbd_key_changes_interpretation(&keyboard, next_key)) {
         kbd_activate_key(&keyboard, next_key, time, NoMod);
         return;
@@ -1499,6 +1808,8 @@ usage(char *argv0)
     fprintf(stderr,
             "  --mod-swipe - Tap, Ctrl/Alt/Ctrl+Alt swipes, or glide Latin "
             "letters\n");
+    fprintf(stderr, "  --dictation-helper /path - Hold Space to run a platform "
+                    "dictation helper\n");
     fprintf(stderr,
             "  --glide-learning-fd 3 - Receive one private snapshot and send "
             "private swipe feedback on fd 3\n");
@@ -1616,6 +1927,7 @@ cancel_active_input(uint32_t time)
 {
     struct mod_swipe_result result;
 
+    dictation_cancel();
     kbd_clear_candidates(&keyboard);
     cur_press = false;
     cur_button = 0;
@@ -1853,6 +2165,12 @@ main(int argc, char **argv)
             keyboard.print_intersect = true;
         } else if (!strcmp(argv[i], "--mod-swipe")) {
             mod_swipe_enabled = true;
+        } else if (!strcmp(argv[i], "--dictation-helper")) {
+            if (i >= argc - 1 || argv[i + 1][0] != '/') {
+                usage(argv[0]);
+                exit(1);
+            }
+            dictation_helper = argv[++i];
         } else if (!strcmp(argv[i], "--glide-learning-fd")) {
             if (i >= argc - 1 || strcmp(argv[++i], "3")) {
                 usage(argv[0]);
@@ -1971,6 +2289,11 @@ main(int argc, char **argv)
     sigaddset(&signal_mask, SIGUSR2);
     sigaddset(&signal_mask, SIGRTMIN);
     sigaddset(&signal_mask, SIGPIPE);
+    if (dictation_helper) {
+        /* exec preserves SIG_IGN from the optional learning launcher. */
+        signal(SIGCHLD, SIG_DFL);
+        sigaddset(&signal_mask, SIGCHLD);
+    }
     if (sigprocmask(SIG_BLOCK, &signal_mask, NULL) == -1) {
         die("Failed to disable handled signals: %d\n", errno);
     }
@@ -1982,7 +2305,7 @@ main(int argc, char **argv)
 
     while (run_display) {
         wl_display_flush(display);
-        poll(fds, 2, -1);
+        poll(fds, 2, dictation_key || dictation_pid > 0 ? 25 : -1);
 
         if (fds[WAYLAND_FD].revents & POLLIN)
             wl_display_dispatch(display);
@@ -2007,7 +2330,9 @@ main(int argc, char **argv)
             else if (si.ssi_signo == SIGPIPE)
                 pipewarn();
         }
+        dictation_tick();
     }
+    dictation_cancel();
 
     if (fc_font_pattern) {
         free((void *)fc_font_pattern);

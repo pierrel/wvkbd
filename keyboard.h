@@ -179,6 +179,7 @@ void kbd_activate_key(struct kbd *kb, struct key *k, uint32_t time,
 void kbd_print_key_stdout(struct kbd *kb, struct key *k);
 void kbd_clear_last_popup(struct kbd *kb);
 void kbd_draw_key(struct kbd *kb, struct key *k, enum key_draw_type);
+void kbd_show_key_status(struct kbd *kb, struct key *k, const char *label);
 void kbd_show_key_feedback(struct kbd *kb, struct key *k, const char *prefix);
 void kbd_show_popup_feedback(struct kbd *kb, struct key *k, const char *label);
 void kbd_clear_key_feedback(struct kbd *kb, struct key *k);
