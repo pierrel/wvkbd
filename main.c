@@ -860,6 +860,8 @@ wl_touch_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
     if (visibility_input.owner != VisibilityInputNone) {
         return;
     }
+    if (dictation_key || dictation_pid > 0)
+        return;
     if (!popup_xdg_surface_configured) {
         return;
     }

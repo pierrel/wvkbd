@@ -1901,6 +1901,43 @@ test_compose_layout_lifecycle_reset_restores_previous_layout(void)
 }
 
 static void
+test_dictation_ignores_non_owner_touch_motion(void)
+{
+    for (int phase = 0; phase < 4; phase++) {
+        reset();
+        int keyboard_surface, control_surface;
+        prepare_visibility_surfaces(&keyboard_surface, &control_surface);
+        popup_xdg_surface_configured = true;
+        mod_swipe_enabled = false;
+        struct key space = {.type = Code, .code = KEY_SPACE};
+        dictation_helper = "/bin/cat";
+        assert(dictation_begin(&space, 7, false));
+        if (phase) {
+            dictation_deadline = 0;
+            dictation_tick();
+        }
+        if (phase == 2)
+            assert(dictation_release(7, false, 2));
+        if (phase == 3)
+            dictation_cancel(); /* Key gone, helper still awaiting reaping. */
+        char prior_label[sizeof(dictation_label)];
+        memcpy(prior_label, dictation_label, sizeof(prior_label));
+        wl_touch_down(NULL, NULL, 0, 3, draw_surf.surf, 8,
+                      wl_fixed_from_int(50), wl_fixed_from_int(50));
+        wl_touch_motion(NULL, NULL, 4, 8, wl_fixed_from_int(60),
+                        wl_fixed_from_int(60));
+        assert(key_motions == 0);
+        assert(memcmp(prior_label, dictation_label, sizeof(prior_label)) == 0);
+        dictation_cancel();
+        if (dictation_pid > 0) {
+            int status;
+            assert(waitpid(dictation_pid, &status, 0) == dictation_pid);
+            dictation_pid = 0;
+        }
+    }
+}
+
+static void
 test_dictation_descendant_cleanup(void)
 {
     for (int scenario = 0; scenario < 3; scenario++) {
@@ -1983,6 +2020,7 @@ test_dictation_completion_warning(void)
 int
 main(void)
 {
+    test_dictation_ignores_non_owner_touch_motion();
     test_dictation_descendant_cleanup();
     test_dictation_completion_warning();
     for (int pointer_case = 0; pointer_case < 2; pointer_case++) {
