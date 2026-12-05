@@ -2048,6 +2048,39 @@ main(void)
         assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
         dictation_pid = 0;
     }
+    /* Expired startup/Listening allowances cannot be rescued by release or R/F.
+     */
+    for (int expired_event = 0; expired_event < 3; ++expired_event) {
+        assert(dictation_begin(&space, 9, true));
+        dictation_deadline = 0;
+        dictation_tick();
+        if (expired_event) {
+            assert(write(dictation_control, expired_event == 1 ? "R" : "F",
+                         1) == 1);
+            ready_fd.fd = dictation_status;
+            assert(poll(&ready_fd, 1, 1000) == 1);
+        }
+        dictation_deadline = 0;
+        if (!expired_event) {
+            assert(dictation_release(9, true, 11));
+            assert(dictation_deadline == 0);
+        }
+        dictation_tick();
+        if (!dictation_pid) {
+            assert(!expired_event);
+            dictation_cancel();
+            continue;
+        }
+        assert(dictation_deadline == 0);
+        assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
+        /* Release may let cat exit normally; status arrivals must hit watchdog.
+         */
+        if (expired_event)
+            assert(WIFSIGNALED(helper_status) &&
+                   WTERMSIG(helper_status) == SIGKILL);
+        dictation_pid = 0;
+        dictation_cancel();
+    }
     assert(dictation_begin(&space, 9, true));
     wl_pointer_leave(NULL, NULL, 0, NULL);
     assert(!dictation_key);

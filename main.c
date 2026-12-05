@@ -273,7 +273,9 @@ dictation_release(int32_t owner, bool pointer_input, uint32_t time)
     if (dictation_control >= 0) {
         close(dictation_control);
         dictation_control = -1;
-        dictation_deadline = monotonic_ms() + 40000;
+        int64_t now = monotonic_ms();
+        if (now < dictation_deadline)
+            dictation_deadline = now + 40000;
         kbd_show_key_status(&keyboard, dictation_key, "Finishing");
     } else if (!dictation_pid) {
         struct key *key = dictation_key;
@@ -338,22 +340,24 @@ dictation_tick(void)
         }
     }
     if (dictation_pid > 0) {
+        int64_t now = monotonic_ms();
         if (dictation_status >= 0) {
             char ready;
             ssize_t count = read(dictation_status, &ready, 1);
             if (count == 0) {
                 close(dictation_status);
                 dictation_status = -1;
-            } else if (count == 1 && dictation_key && dictation_control >= 0) {
+            } else if (count == 1 && dictation_key && dictation_control >= 0 &&
+                       now < dictation_deadline) {
                 if (ready == 'R' && dictation_held && !dictation_ready) {
                     dictation_ready = true;
-                    dictation_deadline = monotonic_ms() + 340000;
+                    dictation_deadline = now + 340000;
                     kbd_show_key_status(&keyboard, dictation_key, "Listening");
                 } else if (ready == 'F') {
                     close(dictation_control);
                     dictation_control = -1;
                     dictation_held = false;
-                    dictation_deadline = monotonic_ms() + 40000;
+                    dictation_deadline = now + 40000;
                     kbd_show_key_status(&keyboard, dictation_key, "Finishing");
                 }
             }
