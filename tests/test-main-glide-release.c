@@ -1901,6 +1901,60 @@ test_compose_layout_lifecycle_reset_restores_previous_layout(void)
 }
 
 static void
+test_dictation_descendant_cleanup(void)
+{
+    for (int scenario = 0; scenario < 3; scenario++) {
+        reset();
+        int alive[2];
+        assert(pipe(alive) == 0);
+        dictation_pid = fork();
+        assert(dictation_pid >= 0);
+        if (!dictation_pid) {
+            close(alive[0]);
+            alarm(
+                5); /* Bound fixture lifetime even if its parent test aborts. */
+            if (scenario < 2) {
+                if (setpgid(0, 0) < 0)
+                    _exit(125);
+                pid_t descendant = fork();
+                if (descendant < 0)
+                    _exit(125);
+                if (!descendant) {
+                    alarm(5);
+                    if (write(alive[1], "R", 1) != 1)
+                        _exit(125);
+                }
+            } else if (write(alive[1], "R", 1) != 1) {
+                _exit(125);
+            }
+            for (;;)
+                pause();
+        }
+        close(alive[1]);
+        struct pollfd ready = {.fd = alive[0], .events = POLLIN};
+        assert(poll(&ready, 1, 1000) == 1);
+        char byte;
+        assert(read(alive[0], &byte, 1) == 1);
+        if (scenario == 1) {
+            dictation_deadline = 0;
+            dictation_tick();
+        } else {
+            dictation_cancel();
+        }
+        /* Both processes hold the pipe: EOF proves the descendant also closed.
+         */
+        assert(poll(&ready, 1, 1000) == 1);
+        assert(read(alive[0], &byte, 1) == 0);
+        close(alive[0]);
+        int status;
+        assert(waitpid(dictation_pid, &status, 0) == dictation_pid);
+        assert(WIFSIGNALED(status));
+        assert(WTERMSIG(status) == (scenario == 1 ? SIGKILL : SIGTERM));
+        dictation_pid = 0;
+    }
+}
+
+static void
 test_dictation_completion_warning(void)
 {
     for (int warned = 0; warned < 2; warned++) {
@@ -1929,6 +1983,7 @@ test_dictation_completion_warning(void)
 int
 main(void)
 {
+    test_dictation_descendant_cleanup();
     test_dictation_completion_warning();
     for (int pointer_case = 0; pointer_case < 2; pointer_case++) {
         int keyboard_surface, control_surface;
@@ -1988,6 +2043,8 @@ main(void)
     dictation_deadline = 0;
     dictation_tick();
     assert(dictation_pid > 0 && keyboard.glide_undo_count == 0);
+    /* Parent-side setup is complete before any readiness or release event. */
+    assert(getpgid(dictation_pid) == dictation_pid);
     assert(strcmp(dictation_label, "Starting") == 0);
     dictation_tick();
     assert(strcmp(dictation_label, "Starting") == 0);
@@ -1997,6 +2054,7 @@ main(void)
     assert(poll(&ready_fd, 1, 1000) == 1);
     dictation_tick();
     assert(strcmp(dictation_label, "Listening") == 0);
+    assert(getpgid(dictation_pid) == dictation_pid);
     assert(dictation_status >= 0);
     assert(dictation_deadline - monotonic_ms() > 339900);
     int64_t first_ready_deadline = dictation_deadline;

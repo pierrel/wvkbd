@@ -199,10 +199,12 @@ this shows Finishing and consumes the later finger release. SIGTERM means cancel
 Startup has a 20-second watchdog. The first `R` grants a five-minute speaking
 allowance plus 40 seconds to finish; release or the first `F` starts its own
 40-second finalization watchdog. Duplicate/late statuses cannot renew it.
+The helper runs in its own process group: cancellation sends TERM and watchdog
+expiry sends KILL to that group, including recorder descendants.
 Exit 0 shows Done; 2–8 respectively show Speech changed, Speech timeout,
 Speech busy, Mic failed, Focus changed, Speech too slow, or Speech failed.
 Exit 9 means finalized with a lexical recognition revision in already typed
-context or an ambiguous changed boundary word: Done; check text. The latter
+context or an ambiguous boundary word: Done; check text. The latter
 is retained rather than dropping possible new speech. Case/punctuation changes
 alone do not trigger it.
 Typed text is never rewritten. Unknown/signaled failure shows Dictation failed. Keyboard input waits for exit.

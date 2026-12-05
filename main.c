@@ -203,7 +203,8 @@ static void cancel_visibility_input();
 static double visibility_scale();
 
 /* The optional platform helper owns audio and text injection. EOF on its
- * standard input means release/finalize; SIGTERM means cancel. The helper
+ * standard input means release/finalize; group SIGTERM means cancel. Group
+ * SIGKILL at the watchdog also terminates recorder descendants. The helper
  * writes R after retaining PCM and F when capture ends. Fixed exit categories
  * expose failure stages without recognition content. */
 static const char *dictation_helper;
@@ -224,10 +225,18 @@ monotonic_ms(void)
 }
 
 static void
+dictation_signal(int signal)
+{
+    /* The child creates its group before exec; ESRCH covers the pre-group race.
+     */
+    if (dictation_pid > 0 && kill(-dictation_pid, signal) < 0 && errno == ESRCH)
+        kill(dictation_pid, signal);
+}
+
+static void
 dictation_cancel(void)
 {
-    if (dictation_pid > 0)
-        kill(dictation_pid, SIGTERM);
+    dictation_signal(SIGTERM);
     if (dictation_control >= 0)
         close(dictation_control);
     dictation_control = -1;
@@ -363,7 +372,7 @@ dictation_tick(void)
             }
         }
         if (monotonic_ms() >= dictation_deadline)
-            kill(dictation_pid, SIGKILL);
+            dictation_signal(SIGKILL);
         return;
     }
     if (!dictation_key || monotonic_ms() < dictation_deadline)
@@ -406,7 +415,7 @@ dictation_tick(void)
         sigprocmask(SIG_SETMASK, &empty, NULL);
         close(control[1]);
         close(status_pipe[0]);
-        if (dup2(control[0], STDIN_FILENO) < 0 ||
+        if (setpgid(0, 0) < 0 || dup2(control[0], STDIN_FILENO) < 0 ||
             dup2(status_pipe[1], STDOUT_FILENO) < 0 ||
             prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != parent)
             _exit(125);
@@ -414,6 +423,22 @@ dictation_tick(void)
         close(status_pipe[1]);
         execl(dictation_helper, dictation_helper, (char *)NULL);
         _exit(125);
+    }
+    /* Both sides set the group: cancellation must not race group creation.
+     * EACCES means the child already exec'd after its own successful setup;
+     * ESRCH means it has already exited. Other errors fail startup. */
+    if (dictation_pid > 0 && setpgid(dictation_pid, dictation_pid) < 0 &&
+        errno != EACCES && errno != ESRCH) {
+        kill(-dictation_pid, SIGKILL);
+        kill(dictation_pid, SIGKILL);
+        close(control[0]);
+        close(control[1]);
+        close(status_pipe[0]);
+        close(status_pipe[1]);
+        dictation_held = false;
+        kbd_show_key_status(&keyboard, dictation_key, "Dictation failed");
+        dictation_deadline = monotonic_ms() + 1000;
+        return;
     }
     close(control[0]);
     close(status_pipe[1]);

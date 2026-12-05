@@ -39,11 +39,13 @@ Cancelled or horizontally out-of-band drags do not activate. The band reserves
 	transcription and text insertion. F on stdout means capture ended and shows
 	Finishing. Startup is bounded to 20 seconds; first R allows five minutes
 	plus 40 seconds. Release or first F allows 40 seconds to finalize.
-	Duplicate/late statuses cannot extend these bounds. Exit 0 shows Done;
+	Duplicate/late statuses cannot extend these bounds. The helper runs in its
+	own process group; cancellation sends TERM and expiry sends KILL to that
+	group, including recorder descendants. Exit 0 shows Done;
 	2–8 show Speech changed, Speech timeout, Speech busy, Mic failed,
 	Focus changed, Speech too slow, or Speech failed. Other failures show
 	Dictation failed. Exit 9 is a completion warning, Done; check text, for a
-	lexical revision or ambiguous changed boundary word retained as possible
+	lexical revision or ambiguous boundary word retained as possible
 	new speech. Case/punctuation changes alone
 	do not trigger it; typed text is never rewritten. Keyboard input waits for exit.
 
