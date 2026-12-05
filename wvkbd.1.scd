@@ -36,8 +36,13 @@ Cancelled or horizontally out-of-band drags do not activate. The band reserves
 	Release closes its stdin to stop capture and finalize text. Moving off Space
 	before activation cancels. Touch cancellation or keyboard hiding sends
 	SIGTERM to cancel. Modified Space is unchanged. The helper owns microphone,
-	transcription and text insertion; nonzero exit shows Dictation failed.
-	Keyboard input waits for completion, with a 70-second helper lifetime cap.
+	transcription and text insertion. F on stdout means capture ended and shows
+	Finishing. Startup is bounded to 20 seconds; first R allows five minutes
+	plus 40 seconds. Release or first F allows 40 seconds to finalize.
+	Duplicate/late statuses cannot extend these bounds. Exit 0 shows Done;
+	2–8 show Speech changed, Speech timeout, Speech busy, Mic failed,
+	Focus changed, Speech too slow, or Speech failed. Other failures show
+	Dictation failed. Keyboard input waits for helper exit.
 
 *-D*
 	enable debug mode.

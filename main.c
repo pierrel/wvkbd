@@ -204,11 +204,12 @@ static double visibility_scale();
 
 /* The optional platform helper owns audio and text injection. EOF on its
  * standard input means release/finalize; SIGTERM means cancel. The helper
- * writes R to stdout only after retaining its first PCM sample. */
+ * writes R after retaining PCM and F when capture ends. Fixed exit categories
+ * expose failure stages without recognition content. */
 static const char *dictation_helper;
 static struct key *dictation_key;
 static int32_t dictation_owner;
-static bool dictation_pointer, dictation_held;
+static bool dictation_pointer, dictation_held, dictation_ready;
 static int dictation_control = -1;
 static int dictation_status = -1;
 static pid_t dictation_pid;
@@ -254,6 +255,7 @@ dictation_begin(struct key *key, int32_t owner, bool pointer_input)
     dictation_owner = owner;
     dictation_pointer = pointer_input;
     dictation_held = true;
+    dictation_ready = false;
     dictation_deadline = monotonic_ms() + 400;
     kbd_show_key_status(&keyboard, key, "Hold to speak");
     return true;
@@ -271,6 +273,7 @@ dictation_release(int32_t owner, bool pointer_input, uint32_t time)
     if (dictation_control >= 0) {
         close(dictation_control);
         dictation_control = -1;
+        dictation_deadline = monotonic_ms() + 40000;
         kbd_show_key_status(&keyboard, dictation_key, "Finishing");
     } else if (!dictation_pid) {
         struct key *key = dictation_key;
@@ -297,10 +300,36 @@ dictation_tick(void)
             close(dictation_status);
         dictation_status = -1;
         if (dictation_key) {
-            kbd_show_key_status(&keyboard, dictation_key,
-                                WIFEXITED(status) && WEXITSTATUS(status) == 0
-                                    ? "Done"
-                                    : "Dictation failed");
+            const char *label = "Dictation failed";
+            if (WIFEXITED(status)) {
+                switch (WEXITSTATUS(status)) {
+                case 0:
+                    label = "Done";
+                    break;
+                case 2:
+                    label = "Speech changed";
+                    break;
+                case 3:
+                    label = "Speech timeout";
+                    break;
+                case 4:
+                    label = "Speech busy";
+                    break;
+                case 5:
+                    label = "Mic failed";
+                    break;
+                case 6:
+                    label = "Focus changed";
+                    break;
+                case 7:
+                    label = "Speech too slow";
+                    break;
+                case 8:
+                    label = "Speech failed";
+                    break;
+                }
+            }
+            kbd_show_key_status(&keyboard, dictation_key, label);
             dictation_deadline = monotonic_ms() + 1000;
             dictation_held = false;
         }
@@ -309,12 +338,21 @@ dictation_tick(void)
         if (dictation_status >= 0) {
             char ready;
             ssize_t count = read(dictation_status, &ready, 1);
-            if (count == 0 || count == 1) {
+            if (count == 0) {
                 close(dictation_status);
                 dictation_status = -1;
-                if (count == 1 && ready == 'R' && dictation_held &&
-                    dictation_key)
+            } else if (count == 1 && dictation_key && dictation_control >= 0) {
+                if (ready == 'R' && dictation_held && !dictation_ready) {
+                    dictation_ready = true;
+                    dictation_deadline = monotonic_ms() + 340000;
                     kbd_show_key_status(&keyboard, dictation_key, "Listening");
+                } else if (ready == 'F') {
+                    close(dictation_control);
+                    dictation_control = -1;
+                    dictation_held = false;
+                    dictation_deadline = monotonic_ms() + 40000;
+                    kbd_show_key_status(&keyboard, dictation_key, "Finishing");
+                }
             }
         }
         if (monotonic_ms() >= dictation_deadline)
@@ -383,9 +421,8 @@ dictation_tick(void)
     }
     dictation_control = control[1];
     dictation_status = status_pipe[0];
-    /* Hard overall cutoff, including capture and finalization. An overrun is
-     * a visible failure; already inserted text is retained by the helper. */
-    dictation_deadline = monotonic_ms() + 70000;
+    /* Startup, speaking and finalization have separate bounded lifetimes. */
+    dictation_deadline = monotonic_ms() + 20000;
     kbd_show_key_status(&keyboard, dictation_key, "Starting");
 }
 

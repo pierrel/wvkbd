@@ -194,5 +194,11 @@ terminates the helper. Modified Space retains its ordinary behavior.
 
 The helper owns microphone capture, transcription, and ordinary text input.
 It must stop recording on stdin EOF, finalize bounded pending text, and exit.
-SIGTERM means cancel. Nonzero exit shows Dictation failed. Keyboard input is
-held until the helper finishes; the helper has a 70-second lifetime cap.
+The helper writes `F` when capture stops, including automatic completion;
+this shows Finishing and consumes the later finger release. SIGTERM means cancel.
+Startup has a 20-second watchdog. The first `R` grants a five-minute speaking
+allowance plus 40 seconds to finish; release or the first `F` starts its own
+40-second finalization watchdog. Duplicate/late statuses cannot renew it.
+Exit 0 shows Done; 2–8 respectively show Speech changed, Speech timeout,
+Speech busy, Mic failed, Focus changed, Speech too slow, or Speech failed.
+Unknown/signaled failure shows Dictation failed. Keyboard input waits for exit.

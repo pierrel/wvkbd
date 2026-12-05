@@ -1970,9 +1970,16 @@ main(void)
     assert(poll(&ready_fd, 1, 1000) == 1);
     dictation_tick();
     assert(strcmp(dictation_label, "Listening") == 0);
-    assert(dictation_status == -1);
+    assert(dictation_status >= 0);
+    assert(dictation_deadline - monotonic_ms() > 339900);
+    int64_t first_ready_deadline = dictation_deadline;
+    assert(write(dictation_control, "R", 1) == 1);
+    assert(poll(&ready_fd, 1, 1000) == 1);
+    dictation_tick();
+    assert(dictation_deadline == first_ready_deadline);
     assert(dictation_release(9, true, 8));
     assert(dictation_control == -1 && !dictation_held);
+    assert(dictation_deadline - monotonic_ms() > 39900);
     int helper_status;
     assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
     assert(WIFEXITED(helper_status) && WEXITSTATUS(helper_status) == 0);
@@ -1988,6 +1995,27 @@ main(void)
     assert(poll(&ready_fd, 1, 1000) == 1);
     dictation_tick();
     assert(strcmp(dictation_label, "Listening") != 0);
+    dictation_cancel();
+    if (dictation_pid > 0) {
+        assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
+        dictation_pid = 0;
+    }
+    assert(dictation_begin(&space, 9, true));
+    dictation_deadline = 0;
+    dictation_tick();
+    assert(write(dictation_control, "RFF", 3) == 3);
+    ready_fd.fd = dictation_status;
+    assert(poll(&ready_fd, 1, 1000) == 1);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Listening") == 0);
+    dictation_tick();
+    assert(strcmp(dictation_label, "Finishing") == 0);
+    int64_t finishing_deadline = dictation_deadline;
+    unsigned int prior_activated = activated_keys;
+    assert(dictation_release(9, true, 10));
+    assert(activated_keys == prior_activated);
+    dictation_tick();
+    assert(dictation_deadline == finishing_deadline || !dictation_pid);
     dictation_cancel();
     if (dictation_pid > 0) {
         assert(waitpid(dictation_pid, &helper_status, 0) == dictation_pid);
