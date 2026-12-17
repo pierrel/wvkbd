@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <poll.h>
@@ -79,6 +80,7 @@ static uint32_t anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
 #define VISIBILITY_CONTROL_HEIGHT 30
 #define VISIBILITY_DRAG_DISTANCE (VISIBILITY_CONTROL_HEIGHT / 2)
 #define VISIBILITY_MAX_SCALE 8
+#define VISIBILITY_HOLD_MS 400
 
 enum visibility_state {
     VisibilityFullyHidden = 0,
@@ -97,6 +99,8 @@ struct visibility_input {
     uint32_t token;
     bool valid;
     bool dragged;
+    bool held;
+    int64_t hold_deadline;
     wl_fixed_t start_x, start_y;
     int64_t dx, dy;
 };
@@ -202,6 +206,8 @@ static void refresh_visibility_control_scale();
 static void cancel_visibility_input();
 static double visibility_scale();
 static void draw_read_overlay();
+static void toggle_visibility_palette();
+static void visibility_hold_tick(int64_t now);
 
 static void
 draw_glide_trace_key(size_t index)
@@ -295,6 +301,33 @@ visibility_fixed_point_inside(wl_fixed_t x, wl_fixed_t y)
            y < wl_fixed_from_int(VISIBILITY_CONTROL_HEIGHT);
 }
 
+static int64_t
+monotonic_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int
+visibility_hold_timeout(int64_t now)
+{
+    if (visibility_input.owner == VisibilityInputNone ||
+        !visibility_input.valid || visibility_input.dragged || visibility_input.held)
+        return -1;
+    int64_t remaining = visibility_input.hold_deadline - now;
+    return remaining > 0 ? (int)remaining : 0;
+}
+
+static void
+visibility_hold_tick(int64_t now)
+{
+    if (visibility_hold_timeout(now) != 0)
+        return;
+    visibility_input.held = true;
+    toggle_visibility_palette();
+}
+
 static bool
 visibility_input_begin(enum visibility_input_owner owner, uint32_t token)
 {
@@ -313,6 +346,7 @@ visibility_input_start(enum visibility_input_owner owner, uint32_t token,
     if (!visibility_input_begin(owner, token)) {
         return;
     }
+    visibility_input.hold_deadline = monotonic_ms() + VISIBILITY_HOLD_MS;
     visibility_input.start_x = x;
     visibility_input.start_y = y;
     glide_learning_clear(&glide_learning);
@@ -359,7 +393,7 @@ visibility_input_finish(enum visibility_input_owner owner, uint32_t token,
     }
     drag = dy >= wl_fixed_from_int(VISIBILITY_DRAG_DISTANCE) &&
            dy > llabs(visibility_input.dx);
-    activate = visibility_input.valid &&
+    activate = !visibility_input.held && visibility_input.valid &&
                (drag || (visibility == VisibilityCollapsed && inside &&
                          !visibility_input.dragged));
     visibility_input = (struct visibility_input){0};
@@ -370,7 +404,7 @@ static bool
 keyboard_accepts_input(void)
 {
     return visibility == VisibilityExpanded ||
-           (read_overlay && visibility == VisibilityCollapsed);
+           (read_overlay && visibility == VisibilityCollapsed && layer_surface);
 }
 
 static void
@@ -414,7 +448,10 @@ static void
 activate_visibility_control(void)
 {
     if (visibility == VisibilityCollapsed) {
+        bool hidden_reading = read_overlay && !layer_surface;
         show();
+        if (hidden_reading)
+            collapse();
     } else if (visibility == VisibilityExpanded) {
         collapse();
     }
@@ -520,6 +557,7 @@ wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
         if (visibility_input.token != (uint32_t)id) {
             return;
         }
+        visibility_hold_tick(monotonic_ms());
         activate =
             visibility_input_finish(VisibilityInputTouch, (uint32_t)id, true);
         if (activate) {
@@ -820,6 +858,7 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
         if (pressed || visibility_input.token != button) {
             return;
         }
+        visibility_hold_tick(monotonic_ms());
         activate = visibility_input_finish(VisibilityInputPointer, button,
                                            pointer_inside_visibility);
         if (activate) {
@@ -1404,10 +1443,11 @@ show_visibility_control(void)
                       ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
     zwlr_layer_surface_v1_set_margin(
         visibility_layer_surface, 0, 0,
-        (visibility == VisibilityExpanded || read_overlay) ? keyboard.h : 0, 0);
+        (visibility == VisibilityExpanded || (read_overlay && layer_surface))
+            ? keyboard.h : 0, 0);
     zwlr_layer_surface_v1_set_exclusive_zone(
         visibility_layer_surface,
-        (visibility == VisibilityExpanded || read_overlay)
+        (visibility == VisibilityExpanded || (read_overlay && layer_surface))
             ? -1 : VISIBILITY_CONTROL_HEIGHT);
     wl_surface_commit(visibility_draw_surf.surf);
     draw_visibility_control(false);
@@ -1484,10 +1524,13 @@ layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface,
     double scale = keyboard.preferred_scale;
 
     zwlr_layer_surface_v1_ack_configure(surface, serial);
-    cancel_visibility_input();
     if (keyboard.preferred_fractional_scale) {
         scale = keyboard.preferred_fractional_scale;
     }
+    /* A completed bar hold owns its release across its palette configure. */
+    if (!visibility_input.held || keyboard_needs_configure ||
+        keyboard.w != w || keyboard.h != h || keyboard.scale != scale)
+        cancel_visibility_input();
     /* Overlay configures with unchanged geometry preserve input and visible
      * feedback. */
     if (!read_overlay || keyboard_needs_configure ||
@@ -1561,7 +1604,8 @@ visibility_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface,
                              uint32_t serial, uint32_t w, uint32_t h)
 {
     zwlr_layer_surface_v1_ack_configure(surface, serial);
-    cancel_visibility_input();
+    if (!visibility_input.held)
+        cancel_visibility_input();
     if (!read_overlay) {
         reset_input_lifecycle(last_input_time);
     }
@@ -1730,6 +1774,27 @@ set_read_overlay(bool enabled)
     if (visibility == VisibilityCollapsed)
         show();
     read_overlay = enabled;
+}
+
+static void
+toggle_visibility_palette(void)
+{
+    /* Palette selection does not reveal an absent grid or release its owner. */
+    read_overlay = !(layer_surface ? reading_colors : read_overlay);
+    if (layer_surface) {
+        reset_input_lifecycle(last_input_time);
+        visibility = read_overlay ? VisibilityCollapsed : VisibilityExpanded;
+        set_reading_colors(read_overlay);
+        wl_surface_set_input_region(draw_surf.surf, NULL);
+        zwlr_layer_surface_v1_set_exclusive_zone(
+            layer_surface, read_overlay ? -1 : keyboard.h + VISIBILITY_CONTROL_HEIGHT);
+        if (!keyboard_needs_configure && draw_surf.buf) {
+            kbd_draw_layout(&keyboard);
+            drwsurf_flip(&draw_surf);
+        }
+        wl_surface_commit(draw_surf.surf);
+    }
+    show_visibility_control();
 }
 
 static int
@@ -2147,7 +2212,7 @@ main(int argc, char **argv)
 
     while (run_display) {
         wl_display_flush(display);
-        poll(fds, 2, -1);
+        poll(fds, 2, visibility_hold_timeout(monotonic_ms()));
 
         if (fds[WAYLAND_FD].revents & POLLIN)
             wl_display_dispatch(display);
@@ -2174,6 +2239,7 @@ main(int argc, char **argv)
             else if (si.ssi_signo == SIGPIPE)
                 pipewarn();
         }
+        visibility_hold_tick(monotonic_ms());
     }
 
     if (fc_font_pattern) {

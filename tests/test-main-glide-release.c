@@ -1765,6 +1765,85 @@ test_visibility_drag_directions_and_collapsed_tap(void)
 }
 
 static void
+test_visibility_hold_switches_palette_and_consumes_release(void)
+{
+    int grid, control;
+    reset();
+    prepare_visibility_surfaces(&grid, &control);
+    keyboard.w = 360;
+    keyboard.h = 300;
+    keyboard.scale = keyboard.preferred_scale = 1;
+    for (int reading = 1; reading >= 0; reading--) {
+        wl_touch_down(NULL, NULL, 0, 1, visibility_draw_surf.surf, 7,
+                      wl_fixed_from_int(46), wl_fixed_from_int(15));
+        int64_t deadline = visibility_input.hold_deadline;
+        assert(visibility_hold_timeout(deadline - 1) == 1);
+        visibility_hold_tick(deadline - 1);
+        assert(reading_colors != reading);
+        visibility_hold_tick(deadline);
+        assert(reading_colors == reading && visibility_input.held);
+        assert(layer_surface && visibility_input.owner == VisibilityInputTouch);
+        visibility_hold_tick(deadline + 1000);
+        assert(reading_colors == reading);
+        layer_surface_configure(NULL, layer_surface, 1, 360, 300);
+        visibility_surface_configure(NULL, visibility_layer_surface, 2, 360,
+                                     VISIBILITY_CONTROL_HEIGHT);
+        assert(visibility_input.held);
+        wl_touch_down(NULL, NULL, 0, 2, draw_surf.surf, 8,
+                      wl_fixed_from_int(10), wl_fixed_from_int(10));
+        wl_touch_up(NULL, NULL, 0, 3, 8);
+        assert(visibility_input.owner == VisibilityInputTouch);
+        wl_touch_up(NULL, NULL, 0, 4, 7);
+        assert(visibility_input.owner == VisibilityInputNone);
+        assert(reading_colors == reading && layer_surface);
+        assert(!key_presses && !activated_keys && !emitted_words);
+    }
+}
+
+static void
+test_visibility_motion_disarms_hold_and_keeps_slide(void)
+{
+    reset();
+    visibility_input_start(VisibilityInputPointer, 272, 1, 0, 0);
+    int64_t deadline = visibility_input.hold_deadline;
+    visibility_input_update(0, wl_fixed_from_int(30));
+    assert(visibility_hold_timeout(deadline) == -1);
+    visibility_hold_tick(deadline);
+    assert(!read_overlay && !visibility_input.held);
+    assert(visibility_input_finish(VisibilityInputPointer, 272, false));
+    visibility_input_start(VisibilityInputTouch, 7, 1, 0, 0);
+    deadline = visibility_input.hold_deadline;
+    assert(visibility_input_motion(VisibilityInputTouch, 7, false));
+    visibility_hold_tick(deadline);
+    assert(!read_overlay);
+    assert(!visibility_input_finish(VisibilityInputTouch, 7, true));
+    visibility_input_start(VisibilityInputTouch, 7, 1, 0, 0);
+    deadline = visibility_input.hold_deadline;
+    cancel_visibility_input();
+    visibility_hold_tick(deadline);
+    assert(!read_overlay && visibility_input.owner == VisibilityInputNone);
+}
+
+static void
+test_visibility_hidden_hold_keeps_grid_absent(void)
+{
+    int control;
+    reset();
+    visibility = VisibilityCollapsed;
+    visibility_draw_surf.surf = (struct wl_surface *)&control;
+    visibility_layer_surface = (struct zwlr_layer_surface_v1 *)&control;
+    track_visibility_geometry = true;
+    visibility_input_start(VisibilityInputTouch, 7, 1, 0, 0);
+    visibility_hold_tick(visibility_input.hold_deadline);
+    assert(read_overlay && !layer_surface && !reading_colors);
+    assert(!keyboard_accepts_input());
+    assert(visibility == VisibilityCollapsed && visibility_bottom_margin == 0);
+    assert(!visibility_input_finish(VisibilityInputTouch, 7, true));
+    assert(!key_presses && !activated_keys);
+    track_visibility_geometry = false;
+}
+
+static void
 test_visibility_input_matching_and_permanent_cancel(void)
 {
     reset();
@@ -2242,6 +2321,9 @@ main(void)
     test_read_overlay_commands_keep_order_and_duplicates();
     test_visibility_full_width_handle_and_narrow_geometry();
     test_visibility_drag_directions_and_collapsed_tap();
+    test_visibility_hold_switches_palette_and_consumes_release();
+    test_visibility_motion_disarms_hold_and_keeps_slide();
+    test_visibility_hidden_hold_keeps_grid_absent();
     test_visibility_input_matching_and_permanent_cancel();
     test_visibility_touch_routes_and_collapses();
     test_rejected_control_touch_cannot_release_keyboard_touch();

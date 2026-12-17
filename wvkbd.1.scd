@@ -199,6 +199,12 @@ The reading overlay is off by default.
 Changing modes restores typing if the keyboard was collapsed. Restart returns
 to the baseline. Mode commands preserve a fully hidden keyboard's visibility.
 
+Hold the white bar still for about 400 ms to switch translucent/solid typing.
+The hold consumes its release. Moving past the existing slide threshold disarms
+the hold and retains the existing tap-and-slide hide/show gesture. A hold on an
+already collapsed bar does not reveal an absent grid; restoration uses the
+selected palette. No focused-field detection or extra settings are involved.
+
 With the experiment enabled, drag the handle down to read. The grid becomes
 faint and the application uses the space behind it. Keys remain faint and do
 not reserve application space while typing, including key feedback and modifier
