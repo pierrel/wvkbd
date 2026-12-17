@@ -410,8 +410,16 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
         }
         return;
     }
-    if (visibility_input.owner != VisibilityInputNone ||
-        visibility != VisibilityExpanded) {
+    if (visibility_input.owner != VisibilityInputNone) {
+        return;
+    }
+    if (read_overlay && visibility == VisibilityCollapsed &&
+        surface == draw_surf.surf && popup_xdg_surface_configured &&
+        touch_x >= 0 && touch_y >= 0 &&
+        kbd_get_key(&keyboard, touch_x, touch_y)) {
+        show();
+    }
+    if (visibility != VisibilityExpanded) {
         return;
     }
     if (!popup_xdg_surface_configured) {
@@ -790,7 +798,13 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
     }
     if (visibility_input.owner != VisibilityInputNone ||
         (visibility != VisibilityExpanded && !pointer_on_visibility)) {
-        return;
+        if (visibility_input.owner != VisibilityInputNone || !pressed ||
+            !read_overlay || visibility != VisibilityCollapsed ||
+            !popup_xdg_surface_configured || pointer_x < 0 || pointer_y < 0 ||
+            !kbd_get_key(&keyboard, pointer_x, pointer_y)) {
+            return;
+        }
+        show();
     }
     if (!popup_xdg_surface_configured) {
         if (!pointer_on_visibility) {
@@ -1271,7 +1285,7 @@ destroy_keyboard_surfaces(uint32_t time)
     keyboard_needs_configure = false;
 }
 
-/* Reading is deliberately armed by the handle, never by a content tap. */
+/* The handle enters Reading; a key contact restores the ordinary input path. */
 static void
 draw_read_overlay(void)
 {
@@ -1299,8 +1313,19 @@ draw_visibility_control(bool pressed)
         return;
     }
     scheme = &keyboard.schemes[1];
-    drw_fill_rectangle(&visibility_draw_surf, keyboard.schemes[0].bg, 0, 0,
-                       visibility_width, VISIBILITY_CONTROL_HEIGHT, 0);
+    if (read_overlay && visibility == VisibilityCollapsed) {
+        Color background = keyboard.schemes[0].bg;
+        background.bgra[3] = 180;
+        drw_do_clear(&visibility_draw_surf, 0, 0, visibility_width,
+                     VISIBILITY_CONTROL_HEIGHT);
+        drw_fill_rectangle(&visibility_draw_surf, background,
+                           (visibility_width - bar_width - 12) / 2,
+                           VISIBILITY_CONTROL_HEIGHT / 2 - 6,
+                           bar_width + 12, 12, 6);
+    } else {
+        drw_fill_rectangle(&visibility_draw_surf, keyboard.schemes[0].bg, 0, 0,
+                           visibility_width, VISIBILITY_CONTROL_HEIGHT, 0);
+    }
     drw_fill_rectangle(&visibility_draw_surf,
                        pressed ? scheme->high : scheme->text, control_x,
                        VISIBILITY_CONTROL_HEIGHT / 2 - 2, bar_width, 4, 2);
@@ -1433,9 +1458,14 @@ layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface,
 
     zwlr_layer_surface_v1_ack_configure(surface, serial);
     cancel_visibility_input();
-    reset_input_lifecycle(last_input_time);
     if (keyboard.preferred_fractional_scale) {
         scale = keyboard.preferred_fractional_scale;
+    }
+    /* Restoring typing changes reservation, not grid geometry. Keep the first
+     * contact and any modifier it latched through that configure. */
+    if (!read_overlay || keyboard_needs_configure ||
+        keyboard.w != w || keyboard.h != h || keyboard.scale != scale) {
+        reset_input_lifecycle(last_input_time);
     }
 
     if (keyboard.w != w || keyboard.h != h || keyboard.scale != scale ||
@@ -1506,7 +1536,9 @@ visibility_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface,
 {
     zwlr_layer_surface_v1_ack_configure(surface, serial);
     cancel_visibility_input();
-    reset_input_lifecycle(last_input_time);
+    if (!read_overlay) {
+        reset_input_lifecycle(last_input_time);
+    }
     visibility_configured = true;
     visibility_width =
         w < VISIBILITY_CONTROL_WIDTH ? VISIBILITY_CONTROL_WIDTH : w;
@@ -1599,7 +1631,7 @@ collapse()
     if (read_overlay) {
         reset_input_lifecycle(last_input_time);
         visibility = VisibilityCollapsed;
-        wl_surface_set_input_region(draw_surf.surf, empty_region);
+        wl_surface_set_input_region(draw_surf.surf, NULL);
         zwlr_layer_surface_v1_set_exclusive_zone(layer_surface, -1);
         draw_read_overlay();
         wl_surface_commit(draw_surf.surf);
