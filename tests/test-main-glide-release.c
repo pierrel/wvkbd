@@ -1463,6 +1463,55 @@ test_read_overlay_passes_input_and_restores_typing(void)
 }
 
 static void
+test_read_overlay_blocks_queued_grid_input(void)
+{
+    int grid, control;
+    struct key key = {.type = Code, .code = KEY_A, .h = 50};
+
+    reset();
+    prepare_visibility_surfaces(&grid, &control);
+    popup_xdg_surface_configured = true;
+    read_overlay = true;
+    collapse();
+    next_key = &key;
+    wl_touch_down(NULL, NULL, 0, 1, draw_surf.surf, 5,
+                  wl_fixed_from_int(10), wl_fixed_from_int(10));
+    wl_touch_up(NULL, NULL, 0, 2, 5);
+    wl_pointer_enter(NULL, NULL, 0, draw_surf.surf,
+                     wl_fixed_from_int(10), wl_fixed_from_int(10));
+    wl_pointer_button(NULL, NULL, 0, 3, 272, WL_POINTER_BUTTON_STATE_PRESSED);
+    wl_pointer_button(NULL, NULL, 0, 4, 272, WL_POINTER_BUTTON_STATE_RELEASED);
+    wl_pointer_axis(NULL, NULL, 5, 0, wl_fixed_from_int(1));
+    assert(key_presses == 0 && activated_keys == 0);
+    assert(candidate_pointer_motions == 0 && next_layers == 0);
+    assert(!mod_swipe.active && !cur_press && !cur_button);
+
+    wl_touch_down(NULL, NULL, 0, 6, visibility_draw_surf.surf, 6,
+                  wl_fixed_from_int(10), wl_fixed_from_int(10));
+    wl_touch_up(NULL, NULL, 0, 7, 6);
+    assert(visibility == VisibilityExpanded);
+    wl_touch_down(NULL, NULL, 0, 8, draw_surf.surf, 7,
+                  wl_fixed_from_int(10), wl_fixed_from_int(10));
+    wl_touch_up(NULL, NULL, 0, 9, 7);
+    assert(activated_keys == 1);
+}
+
+static void
+test_read_overlay_repeated_show_before_configure(void)
+{
+    reset();
+    read_overlay = true;
+    track_layer_creation = true;
+    show();
+    track_layer_creation = false;
+    assert(layer_surface && keyboard_needs_configure && !draw_surf.buf);
+    show();
+    show();
+    assert(layout_draws == 0 && surface_flips == 0);
+    assert(keyboard_needs_configure && visibility == VisibilityExpanded);
+}
+
+static void
 test_visibility_full_width_handle_and_narrow_geometry(void)
 {
     reset();
@@ -1983,6 +2032,8 @@ main(void)
     test_pointer_coordinates_and_button_ownership();
     test_visibility_reserves_handle_above_configured_grid();
     test_read_overlay_passes_input_and_restores_typing();
+    test_read_overlay_blocks_queued_grid_input();
+    test_read_overlay_repeated_show_before_configure();
     test_visibility_full_width_handle_and_narrow_geometry();
     test_visibility_drag_directions_and_collapsed_tap();
     test_visibility_input_matching_and_permanent_cancel();

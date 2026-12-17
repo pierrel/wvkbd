@@ -409,7 +409,8 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
         }
         return;
     }
-    if (visibility_input.owner != VisibilityInputNone) {
+    if (visibility_input.owner != VisibilityInputNone ||
+        visibility != VisibilityExpanded) {
         return;
     }
     if (!popup_xdg_surface_configured) {
@@ -484,7 +485,8 @@ wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
         }
         return;
     }
-    if (visibility_input.owner != VisibilityInputNone) {
+    if (visibility_input.owner != VisibilityInputNone ||
+        visibility != VisibilityExpanded) {
         return;
     }
     if (kbd_candidate_touch_up(&keyboard, id, time) != KbdCandidateMiss) {
@@ -582,7 +584,8 @@ wl_touch_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
         }
         return;
     }
-    if (visibility_input.owner != VisibilityInputNone) {
+    if (visibility_input.owner != VisibilityInputNone ||
+        visibility != VisibilityExpanded) {
         return;
     }
     if (!popup_xdg_surface_configured) {
@@ -683,7 +686,8 @@ wl_pointer_enter(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
         pointer_on_visibility &&
         visibility_fixed_point_inside(surface_x, surface_y);
     if (pointer_on_visibility ||
-        visibility_input.owner != VisibilityInputNone) {
+        visibility_input.owner != VisibilityInputNone ||
+        visibility != VisibilityExpanded) {
         return;
     }
     kbd_candidate_pointer_motion(&keyboard, cur_x, cur_y);
@@ -705,7 +709,8 @@ wl_pointer_leave(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
     }
     cur_x = cur_y = -1;
     pointer_inside_visibility = false;
-    if (visibility_input.owner != VisibilityInputNone) {
+    if (visibility_input.owner != VisibilityInputNone ||
+        visibility != VisibilityExpanded) {
         return;
     }
     kbd_candidate_pointer_motion(&keyboard, cur_x, cur_y);
@@ -731,7 +736,8 @@ wl_pointer_motion(void *data, struct wl_pointer *wl_pointer, uint32_t time,
         }
         return;
     }
-    if (visibility_input.owner != VisibilityInputNone) {
+    if (visibility_input.owner != VisibilityInputNone ||
+        visibility != VisibilityExpanded) {
         return;
     }
     if (pointer_on_visibility || !popup_xdg_surface_configured) {
@@ -781,7 +787,8 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
         }
         return;
     }
-    if (visibility_input.owner != VisibilityInputNone) {
+    if (visibility_input.owner != VisibilityInputNone ||
+        (visibility != VisibilityExpanded && !pointer_on_visibility)) {
         return;
     }
     if (!popup_xdg_surface_configured) {
@@ -789,8 +796,9 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
             return;
         }
     }
-    if (!pointer_on_visibility ||
-        keyboard.candidates.owner != KbdCandidateOwnerNone) {
+    if (visibility == VisibilityExpanded &&
+        (!pointer_on_visibility ||
+         keyboard.candidates.owner != KbdCandidateOwnerNone)) {
         candidate_event = kbd_candidate_pointer_button(
             &keyboard, button, pressed, pointer_on_visibility ? -1 : pointer_x,
             pointer_on_visibility ? -1 : pointer_y, time);
@@ -863,7 +871,7 @@ wl_pointer_axis(void *data, struct wl_pointer *wl_pointer, uint32_t time,
         return;
     }
     if (visibility_input.owner != VisibilityInputNone ||
-        pointer_on_visibility) {
+        pointer_on_visibility || visibility != VisibilityExpanded) {
         return;
     }
     if (!popup_xdg_surface_configured) {
@@ -1610,9 +1618,12 @@ show()
         if (read_overlay) {
             wl_surface_set_input_region(draw_surf.surf, NULL);
             zwlr_layer_surface_v1_set_exclusive_zone(
-                layer_surface, keyboard.h + VISIBILITY_CONTROL_HEIGHT);
-            kbd_draw_layout(&keyboard);
-            drwsurf_flip(&draw_surf);
+                layer_surface, (keyboard_needs_configure ? height : keyboard.h) +
+                                   VISIBILITY_CONTROL_HEIGHT);
+            if (!keyboard_needs_configure && draw_surf.buf) {
+                kbd_draw_layout(&keyboard);
+                drwsurf_flip(&draw_surf);
+            }
             wl_surface_commit(draw_surf.surf);
         }
         show_visibility_control();
