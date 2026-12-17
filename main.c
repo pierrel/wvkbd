@@ -4,6 +4,7 @@
 #include "proto/fractional-scale-v1-client-protocol.h"
 #include "proto/viewporter-client-protocol.h"
 #include <errno.h>
+#include <limits.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1530,6 +1531,7 @@ usage(char *argv0)
             "layers]\n",
             argv0);
     fprintf(stderr, "Options:\n");
+    fprintf(stderr, "  --read-overlay PID on|off - Queue a reading-mode change and exit\n");
     fprintf(stderr, "  -D          - Enable debug\n");
     fprintf(stderr, "  -o          - Print pressed keys to standard output\n");
     fprintf(stderr,
@@ -1670,6 +1672,32 @@ set_read_overlay(bool enabled)
     read_overlay = enabled;
 }
 
+static int
+send_read_overlay(const char *pid_text, const char *mode)
+{
+    char *end;
+    errno = 0;
+    long pid = strtol(pid_text, &end, 10);
+    if (errno || !*pid_text || *end || pid <= 1 || pid > INT_MAX ||
+        (strcmp(mode, "on") && strcmp(mode, "off"))) {
+        fprintf(stderr, "Expected --read-overlay PID on|off (PID > 1)\n");
+        return 1;
+    }
+    union sigval value = {.sival_int = !strcmp(mode, "on")};
+    if (sigqueue((pid_t)pid, SIGRTMIN + 1, value) == -1) {
+        perror("Cannot queue keyboard overlay change");
+        return 1;
+    }
+    return 0;
+}
+
+static void
+receive_read_overlay(const struct signalfd_siginfo *si)
+{
+    if (si->ssi_code == (uint32_t)SI_QUEUE && si->ssi_int <= 1)
+        set_read_overlay(si->ssi_int == 1);
+}
+
 void
 toggle_visibility()
 {
@@ -1766,6 +1794,25 @@ set_kbd_colors(uint8_t *bgra, char *hex)
 int
 main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--read-overlay")) {
+        if (argc != 4) {
+            fprintf(stderr, "Expected --read-overlay PID on|off\n");
+            return 1;
+        }
+        return send_read_overlay(argv[2], argv[3]);
+    }
+    /* Block before initialization: queued mode commands must not terminate us. */
+    sigset_t signal_mask;
+    sigemptyset(&signal_mask);
+    sigaddset(&signal_mask, SIGUSR1);
+    sigaddset(&signal_mask, SIGUSR2);
+    sigaddset(&signal_mask, SIGRTMIN);
+    sigaddset(&signal_mask, SIGRTMIN + 1);
+    sigaddset(&signal_mask, SIGPIPE);
+    if (sigprocmask(SIG_BLOCK, &signal_mask, NULL) == -1) {
+        die("Failed to disable handled signals: %d\n", errno);
+    }
+
     /* parse command line arguments */
     char *layer_names_list = NULL, *landscape_layer_names_list = NULL;
     char *fc_font_pattern = NULL;
@@ -2033,18 +2080,6 @@ main(int argc, char **argv)
         die("Failed to get wayland_fd: %d\n", errno);
     }
 
-    sigset_t signal_mask;
-    sigemptyset(&signal_mask);
-    sigaddset(&signal_mask, SIGUSR1);
-    sigaddset(&signal_mask, SIGUSR2);
-    sigaddset(&signal_mask, SIGWINCH);
-    sigaddset(&signal_mask, SIGURG);
-    sigaddset(&signal_mask, SIGRTMIN);
-    sigaddset(&signal_mask, SIGPIPE);
-    if (sigprocmask(SIG_BLOCK, &signal_mask, NULL) == -1) {
-        die("Failed to disable handled signals: %d\n", errno);
-    }
-
     fds[SIGNAL_FD].fd = signalfd(-1, &signal_mask, 0);
     if (fds[SIGNAL_FD].fd == -1) {
         die("Failed to get signalfd: %d\n", errno);
@@ -2072,10 +2107,8 @@ main(int argc, char **argv)
                 hide();
             else if (si.ssi_signo == SIGUSR2)
                 show();
-            else if (si.ssi_signo == SIGWINCH)
-                set_read_overlay(true);
-            else if (si.ssi_signo == SIGURG)
-                set_read_overlay(false);
+            else if (si.ssi_signo == (uint32_t)(SIGRTMIN + 1))
+                receive_read_overlay(&si);
             else if (si.ssi_signo == SIGRTMIN)
                 toggle_visibility();
             else if (si.ssi_signo == SIGPIPE)

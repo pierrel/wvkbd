@@ -3,6 +3,34 @@
 set -eu
 
 binary=${1:?pass the wvkbd binary}
+for pid in '' 0 1 -1 2147483648 2x; do
+    if "$binary" --read-overlay "$pid" on >/dev/null 2>&1; then
+        printf '%s\n' 'invalid overlay PID was accepted' >&2
+        exit 1
+    fi
+done
+if "$binary" --read-overlay 2 invalid >/dev/null 2>&1; then
+    printf '%s\n' 'invalid overlay mode was accepted' >&2
+    exit 1
+fi
+python3 - "$binary" <<'PY'
+import os
+import signal
+import subprocess
+import sys
+
+signal.alarm(5)
+mask = {signal.SIGRTMIN + 1}
+signal.pthread_sigmask(signal.SIG_BLOCK, mask)
+commands = ["on", "off", "on", "on", "off", "off", "on"]
+for mode in commands:
+    subprocess.run([sys.argv[1], "--read-overlay", str(os.getpid()), mode],
+                   check=True, env={"WAYLAND_DISPLAY": "missing"})
+for mode in commands:
+    info = signal.sigwaitinfo(mask)
+    assert info.si_status == (mode == "on"), (info, mode)
+assert signal.sigtimedwait(mask, 0) is None
+PY
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
 

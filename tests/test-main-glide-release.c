@@ -2013,6 +2013,45 @@ test_compose_layout_lifecycle_reset_restores_previous_layout(void)
     assert(surface_flips == 1);
 }
 
+static void
+test_read_overlay_commands_keep_order_and_duplicates(void)
+{
+    sigset_t mask, previous;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGRTMIN + 1);
+    assert(sigprocmask(SIG_BLOCK, &mask, &previous) == 0);
+    int fd = signalfd(-1, &mask, SFD_NONBLOCK);
+    assert(fd >= 0);
+    char pid[32];
+    snprintf(pid, sizeof(pid), "%ld", (long)getpid());
+    const char *modes[] = {"on", "off", "on", "on", "off", "off", "on"};
+    reset();
+    visibility = VisibilityExpanded;
+    assert(!read_overlay);
+    for (size_t i = 0; i < countof(modes); i++)
+        assert(send_read_overlay(pid, modes[i]) == 0);
+    for (size_t i = 0; i < countof(modes); i++) {
+        struct signalfd_siginfo si;
+        assert(read(fd, &si, sizeof(si)) == sizeof(si));
+        assert(si.ssi_signo == (uint32_t)(SIGRTMIN + 1));
+        assert(si.ssi_int == (uint32_t)!strcmp(modes[i], "on"));
+        receive_read_overlay(&si);
+        assert(read_overlay == !strcmp(modes[i], "on"));
+    }
+    struct signalfd_siginfo si;
+    assert(read(fd, &si, sizeof(si)) == -1 && errno == EAGAIN);
+    si.ssi_code = SI_USER;
+    si.ssi_int = 0;
+    receive_read_overlay(&si);
+    assert(read_overlay);
+    si.ssi_code = SI_QUEUE;
+    si.ssi_int = 2;
+    receive_read_overlay(&si);
+    assert(read_overlay);
+    close(fd);
+    assert(sigprocmask(SIG_SETMASK, &previous, NULL) == 0);
+}
+
 int
 main(void)
 {
@@ -2034,6 +2073,7 @@ main(void)
     test_read_overlay_passes_input_and_restores_typing();
     test_read_overlay_blocks_queued_grid_input();
     test_read_overlay_repeated_show_before_configure();
+    test_read_overlay_commands_keep_order_and_duplicates();
     test_visibility_full_width_handle_and_narrow_geometry();
     test_visibility_drag_directions_and_collapsed_tap();
     test_visibility_input_matching_and_permanent_cancel();

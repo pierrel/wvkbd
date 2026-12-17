@@ -187,9 +187,17 @@ or <https://github.com/jjsullivan5196/wvkbd>.
 
 ## EXPERIMENTAL READING OVERLAY
 
-*SIGWINCH* enables a default-off reading overlay; *SIGURG* disables it.
+*wvkbd --read-overlay PID on|off* queues an explicit mode change to an existing
+keyboard and exits without connecting to Wayland. Use the installed keyboard's
+binary and its exact PID. Commands use one realtime signal with a 0/1 payload,
+so pending commands retain their order and duplicates are idempotent. Exit zero
+means queued, not yet applied; a failed enqueue returns nonzero. Do not send a
+raw realtime signal. The earlier experimental SIGWINCH/SIGURG controls are
+retired; they do not change the mode in this version.
+
+The reading overlay is off by default.
 Changing modes restores typing if the keyboard was collapsed. Restart returns
-to the baseline. These signals do not change a fully hidden keyboard.
+to the baseline. Mode commands preserve a fully hidden keyboard's visibility.
 
 With the experiment enabled, drag the handle down to read. The grid becomes
 faint and touch-transparent, and the application uses the space behind it.
