@@ -1477,8 +1477,8 @@ layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface,
     if (keyboard.preferred_fractional_scale) {
         scale = keyboard.preferred_fractional_scale;
     }
-    /* Restoring typing changes reservation, not grid geometry. Keep the first
-     * contact and any modifier it latched through that configure. */
+    /* Overlay configures with unchanged geometry preserve input and visible
+     * feedback. */
     if (!read_overlay || keyboard_needs_configure ||
         keyboard.w != w || keyboard.h != h || keyboard.scale != scale) {
         reset_input_lifecycle(last_input_time);
@@ -1533,7 +1533,6 @@ layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface,
         kbd_resize(&keyboard, layouts, NumLayouts);
         drwsurf_flip(&draw_surf);
     }
-    draw_read_overlay();
     show_visibility_control();
 }
 

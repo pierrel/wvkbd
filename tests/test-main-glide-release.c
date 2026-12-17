@@ -1493,10 +1493,25 @@ test_read_overlay_first_key_survives_configure(void)
     wl_touch_down(NULL, NULL, 0, 1, draw_surf.surf, 5,
                   wl_fixed_from_int(10), wl_fixed_from_int(10));
     assert(visibility == VisibilityCollapsed && mod_swipe.active);
+    cairo_surface_t *feedback_image =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    draw_surf.cairo = cairo_create(feedback_image);
+    cairo_set_operator(draw_surf.cairo, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(draw_surf.cairo, 0.2, 0.7, 0.1, 0.4);
+    cairo_paint(draw_surf.cairo);
+    cairo_surface_flush(feedback_image);
+    uint32_t feedback_pixel =
+        *(uint32_t *)cairo_image_surface_get_data(feedback_image);
     layer_surface_configure(NULL, layer_surface, 1, 360, 300);
     visibility_surface_configure(NULL, visibility_layer_surface, 2, 360,
                                  VISIBILITY_CONTROL_HEIGHT);
     assert(mod_swipe.active && activated_keys == 0);
+    cairo_surface_flush(feedback_image);
+    assert(*(uint32_t *)cairo_image_surface_get_data(feedback_image) ==
+           feedback_pixel);
+    cairo_destroy(draw_surf.cairo);
+    draw_surf.cairo = NULL;
+    cairo_surface_destroy(feedback_image);
     wl_touch_up(NULL, NULL, 0, 2, 5);
     wl_touch_up(NULL, NULL, 0, 3, 5);
     assert(activated_keys == 1 && !mod_swipe.active);
