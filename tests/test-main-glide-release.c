@@ -316,7 +316,8 @@ kbd_draw_layout(struct kbd *kb)
 {
     if (draw_surf.cairo) {
         cairo_set_operator(draw_surf.cairo, CAIRO_OPERATOR_SOURCE);
-        cairo_set_source_rgba(draw_surf.cairo, 1, 1, 1, 1);
+        cairo_set_source_rgba(draw_surf.cairo, 1, 1, 1,
+                              schemes[0].bg.bgra[3] / 255.0);
         cairo_paint(draw_surf.cairo);
     }
     (void)kb;
@@ -549,6 +550,7 @@ kbd_resize(struct kbd *kb, struct layout *layouts, uint8_t count)
 static void
 reset(void)
 {
+    set_reading_colors(false);
     read_overlay = false;
     grid_input_region = NULL;
     keyboard = (struct kbd){0};
@@ -1490,7 +1492,7 @@ test_read_overlay_first_key_survives_configure(void)
     next_key = &key;
     wl_touch_down(NULL, NULL, 0, 1, draw_surf.surf, 5,
                   wl_fixed_from_int(10), wl_fixed_from_int(10));
-    assert(visibility == VisibilityExpanded && mod_swipe.active);
+    assert(visibility == VisibilityCollapsed && mod_swipe.active);
     layer_surface_configure(NULL, layer_surface, 1, 360, 300);
     visibility_surface_configure(NULL, visibility_layer_surface, 2, 360,
                                  VISIBILITY_CONTROL_HEIGHT);
@@ -1541,6 +1543,24 @@ test_read_overlay_first_key_survives_configure(void)
                   wl_fixed_from_int(10), wl_fixed_from_int(10));
     wl_touch_up(NULL, NULL, 0, 11, 8);
     assert(visibility == VisibilityCollapsed && activated_keys == 2);
+}
+
+static void
+test_reading_palette_restore_and_no_accumulation(void)
+{
+    reset();
+    uint8_t original = schemes[0].text.bgra[3];
+    schemes[0].text.bgra[3] = 123;
+    set_reading_colors(true);
+    assert(schemes[0].text.bgra[3] == 123 * 30 / 255);
+    set_reading_colors(true);
+    assert(schemes[0].text.bgra[3] == 123 * 30 / 255);
+    hide();
+    assert(!reading_colors && schemes[0].text.bgra[3] == 123);
+    read_overlay = true;
+    set_read_overlay(false);
+    assert(schemes[0].text.bgra[3] == 123);
+    schemes[0].text.bgra[3] = original;
 }
 
 static void
@@ -2120,6 +2140,7 @@ main(void)
     test_read_overlay_passes_input_and_restores_typing();
     test_read_overlay_first_key_survives_configure();
     test_read_overlay_repeated_show_before_configure();
+    test_reading_palette_restore_and_no_accumulation();
     test_read_overlay_commands_keep_order_and_duplicates();
     test_visibility_full_width_handle_and_narrow_geometry();
     test_visibility_drag_directions_and_collapsed_tap();

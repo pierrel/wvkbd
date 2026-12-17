@@ -104,6 +104,8 @@ struct visibility_input {
 /* application state */
 static bool run_display = true;
 static bool read_overlay;
+static bool reading_colors;
+static uint8_t typing_alpha[countof(schemes)][5];
 static int cur_x = -1, cur_y = -1;
 static int32_t cur_touch_id = -1;
 static bool cur_press = false;
@@ -352,6 +354,31 @@ visibility_input_finish(enum visibility_input_owner owner, uint32_t token,
 }
 
 static bool
+keyboard_accepts_input(void)
+{
+    return visibility == VisibilityExpanded ||
+           (read_overlay && visibility == VisibilityCollapsed);
+}
+
+static void
+set_reading_colors(bool enabled)
+{
+    if (enabled == reading_colors)
+        return;
+    for (size_t i = 0; i < countof(schemes); i++) {
+        Color *colors[] = {&schemes[i].bg, &schemes[i].fg, &schemes[i].text,
+                           &schemes[i].high, &schemes[i].swipe};
+        for (size_t j = 0; j < countof(colors); j++) {
+            if (enabled)
+                typing_alpha[i][j] = colors[j]->bgra[3];
+            colors[j]->bgra[3] = enabled ? typing_alpha[i][j] * 30 / 255
+                                        : typing_alpha[i][j];
+        }
+    }
+    reading_colors = enabled;
+}
+
+static bool
 normal_input_active(void)
 {
     return mod_swipe.active || cur_press || cur_button || cur_touch_id >= 0 ||
@@ -413,13 +440,7 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
     if (visibility_input.owner != VisibilityInputNone) {
         return;
     }
-    if (read_overlay && visibility == VisibilityCollapsed &&
-        surface == draw_surf.surf && popup_xdg_surface_configured &&
-        touch_x >= 0 && touch_y >= 0 &&
-        kbd_get_key(&keyboard, touch_x, touch_y)) {
-        show();
-    }
-    if (visibility != VisibilityExpanded) {
+    if (!keyboard_accepts_input()) {
         return;
     }
     if (!popup_xdg_surface_configured) {
@@ -495,7 +516,7 @@ wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
         return;
     }
     if (visibility_input.owner != VisibilityInputNone ||
-        visibility != VisibilityExpanded) {
+        !keyboard_accepts_input()) {
         return;
     }
     if (kbd_candidate_touch_up(&keyboard, id, time) != KbdCandidateMiss) {
@@ -594,7 +615,7 @@ wl_touch_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
         return;
     }
     if (visibility_input.owner != VisibilityInputNone ||
-        visibility != VisibilityExpanded) {
+        !keyboard_accepts_input()) {
         return;
     }
     if (!popup_xdg_surface_configured) {
@@ -696,7 +717,7 @@ wl_pointer_enter(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
         visibility_fixed_point_inside(surface_x, surface_y);
     if (pointer_on_visibility ||
         visibility_input.owner != VisibilityInputNone ||
-        visibility != VisibilityExpanded) {
+        !keyboard_accepts_input()) {
         return;
     }
     kbd_candidate_pointer_motion(&keyboard, cur_x, cur_y);
@@ -719,7 +740,7 @@ wl_pointer_leave(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
     cur_x = cur_y = -1;
     pointer_inside_visibility = false;
     if (visibility_input.owner != VisibilityInputNone ||
-        visibility != VisibilityExpanded) {
+        !keyboard_accepts_input()) {
         return;
     }
     kbd_candidate_pointer_motion(&keyboard, cur_x, cur_y);
@@ -746,7 +767,7 @@ wl_pointer_motion(void *data, struct wl_pointer *wl_pointer, uint32_t time,
         return;
     }
     if (visibility_input.owner != VisibilityInputNone ||
-        visibility != VisibilityExpanded) {
+        !keyboard_accepts_input()) {
         return;
     }
     if (pointer_on_visibility || !popup_xdg_surface_configured) {
@@ -797,21 +818,15 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
         return;
     }
     if (visibility_input.owner != VisibilityInputNone ||
-        (visibility != VisibilityExpanded && !pointer_on_visibility)) {
-        if (visibility_input.owner != VisibilityInputNone || !pressed ||
-            !read_overlay || visibility != VisibilityCollapsed ||
-            !popup_xdg_surface_configured || pointer_x < 0 || pointer_y < 0 ||
-            !kbd_get_key(&keyboard, pointer_x, pointer_y)) {
-            return;
-        }
-        show();
+        (!keyboard_accepts_input() && !pointer_on_visibility)) {
+        return;
     }
     if (!popup_xdg_surface_configured) {
         if (!pointer_on_visibility) {
             return;
         }
     }
-    if (visibility == VisibilityExpanded &&
+    if (keyboard_accepts_input() &&
         (!pointer_on_visibility ||
          keyboard.candidates.owner != KbdCandidateOwnerNone)) {
         candidate_event = kbd_candidate_pointer_button(
@@ -886,7 +901,7 @@ wl_pointer_axis(void *data, struct wl_pointer *wl_pointer, uint32_t time,
         return;
     }
     if (visibility_input.owner != VisibilityInputNone ||
-        pointer_on_visibility || visibility != VisibilityExpanded) {
+        pointer_on_visibility || !keyboard_accepts_input()) {
         return;
     }
     if (!popup_xdg_surface_configured) {
@@ -1285,20 +1300,17 @@ destroy_keyboard_surfaces(uint32_t time)
     keyboard_needs_configure = false;
 }
 
-/* The handle enters Reading; a key contact restores the ordinary input path. */
+/* All key feedback uses the faded palette until an explicit mode transition. */
 static void
 draw_read_overlay(void)
 {
-    if (!read_overlay || visibility != VisibilityCollapsed || !draw_surf.cairo) {
+    if (!read_overlay || visibility != VisibilityCollapsed)
         return;
+    set_reading_colors(true);
+    if (draw_surf.cairo) {
+        kbd_draw_layout(&keyboard);
+        drwsurf_flip(&draw_surf);
     }
-    kbd_draw_layout(&keyboard);
-    cairo_save(draw_surf.cairo);
-    cairo_set_operator(draw_surf.cairo, CAIRO_OPERATOR_DEST_IN);
-    cairo_set_source_rgba(draw_surf.cairo, 0, 0, 0, 0.12);
-    cairo_paint(draw_surf.cairo);
-    cairo_restore(draw_surf.cairo);
-    drwsurf_flip(&draw_surf);
 }
 
 static void
@@ -1326,8 +1338,11 @@ draw_visibility_control(bool pressed)
         drw_fill_rectangle(&visibility_draw_surf, keyboard.schemes[0].bg, 0, 0,
                            visibility_width, VISIBILITY_CONTROL_HEIGHT, 0);
     }
+    Color mark = pressed ? scheme->high : scheme->text;
+    if (reading_colors)
+        mark.bgra[3] = typing_alpha[1][pressed ? 3 : 2];
     drw_fill_rectangle(&visibility_draw_surf,
-                       pressed ? scheme->high : scheme->text, control_x,
+                       mark, control_x,
                        VISIBILITY_CONTROL_HEIGHT / 2 - 2, bar_width, 4, 2);
     wl_surface_damage(visibility_draw_surf.surf, 0, 0, visibility_width,
                       VISIBILITY_CONTROL_HEIGHT);
@@ -1616,6 +1631,7 @@ list_layers()
 void
 hide()
 {
+    set_reading_colors(false);
     visibility_input = (struct visibility_input){0};
     destroy_keyboard_surfaces(last_input_time);
     hide_visibility_control();
@@ -1645,6 +1661,7 @@ collapse()
 void
 show()
 {
+    set_reading_colors(false);
     cancel_visibility_input();
     if (layer_surface) {
         reset_input_lifecycle(last_input_time);
