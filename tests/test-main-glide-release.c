@@ -1410,6 +1410,9 @@ test_read_overlay_passes_input_and_restores_typing(void)
 
     reset();
     prepare_visibility_surfaces(&keyboard_surface, &control_surface);
+    visibility_layer_surface =
+        (struct zwlr_layer_surface_v1 *)&test_visibility_layer;
+    track_visibility_geometry = true;
     empty_region = (struct wl_region *)&region;
     keyboard.h = 300;
     set_read_overlay(true);
@@ -1420,6 +1423,9 @@ test_read_overlay_passes_input_and_restores_typing(void)
     assert(layer_surface != NULL && draw_surf.surf != NULL);
     assert(grid_input_region == empty_region);
     assert(keyboard_zone == -1);
+    assert(visibility_size_w == VISIBILITY_CONTROL_WIDTH);
+    assert(visibility_anchor == ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+    assert(visibility_bottom_margin == 300 && visibility_zone == -1);
     assert(keyboard.mods == NoMod && !glide_learning.pending_gesture);
     assert(key_presses == 0);
     /* A real Cairo buffer pins visible alpha after the configure/scale path. */
@@ -1439,6 +1445,10 @@ test_read_overlay_passes_input_and_restores_typing(void)
     assert(visibility == VisibilityExpanded);
     assert(grid_input_region == NULL);
     assert(keyboard_zone == 330);
+    assert(visibility_size_w == 0);
+    assert(visibility_anchor == (ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                                 ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                                 ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT));
     assert(key_presses == 0);
     collapse();
     set_read_overlay(false);
@@ -1446,6 +1456,9 @@ test_read_overlay_passes_input_and_restores_typing(void)
     assert(grid_input_region == NULL && keyboard_zone == 330);
     collapse();
     assert(layer_surface == NULL);
+    assert(visibility_size_w == 0 && visibility_bottom_margin == 0);
+    assert(visibility_zone == VISIBILITY_CONTROL_HEIGHT);
+    track_visibility_geometry = false;
     empty_region = NULL;
 }
 

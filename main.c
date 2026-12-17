@@ -1303,6 +1303,8 @@ draw_visibility_control(bool pressed)
 static void
 show_visibility_control(void)
 {
+    bool reading = read_overlay && visibility == VisibilityCollapsed;
+
     if (visibility == VisibilityExpanded && keyboard_needs_configure) {
         return;
     }
@@ -1323,19 +1325,22 @@ show_visibility_control(void)
         visibility_layer_surface = zwlr_layer_shell_v1_get_layer_surface(
             layer_shell, visibility_draw_surf.surf, selected_output(), layer,
             namespace);
-        zwlr_layer_surface_v1_set_size(visibility_layer_surface, 0,
-                                       VISIBILITY_CONTROL_HEIGHT);
-        zwlr_layer_surface_v1_set_anchor(
-            visibility_layer_surface, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-                                          ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
-                                          ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
         zwlr_layer_surface_v1_set_keyboard_interactivity(
             visibility_layer_surface, false);
         zwlr_layer_surface_v1_add_listener(visibility_layer_surface,
                                            &visibility_surface_listener, NULL);
     }
-    /* Typing reserves grid plus handle; reading overlays both without reserving.
-     * Baseline collapse instead leaves only a reserved bottom handle. */
+    /* In reading mode the surface and its hit target both shrink to a pill.
+     * Typing and baseline collapse retain the full-width handle. */
+    zwlr_layer_surface_v1_set_size(
+        visibility_layer_surface, reading ? VISIBILITY_CONTROL_WIDTH : 0,
+        VISIBILITY_CONTROL_HEIGHT);
+    zwlr_layer_surface_v1_set_anchor(
+        visibility_layer_surface,
+        reading ? ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
+                : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                      ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                      ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
     zwlr_layer_surface_v1_set_margin(
         visibility_layer_surface, 0, 0,
         (visibility == VisibilityExpanded || read_overlay) ? keyboard.h : 0, 0);

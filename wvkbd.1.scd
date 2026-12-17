@@ -20,7 +20,7 @@ can be patched to add new features.
 
 Drag the top-edge grab handle down to collapse the keyboard. The collapsed
 handle stays at the bottom; tap it or drag it upward to restore the keys.
-Gestures start on the full-width handle band and activate on matching release.
+Baseline gestures start on the full-width handle band and activate on matching release.
 Vertical drags require 15 logical pixels. Expanded taps and short drags do not
 collapse; a collapsed tap tolerates movement below that threshold.
 Cancelled or horizontally out-of-band drags do not activate. The band reserves
@@ -193,8 +193,10 @@ to the baseline. These signals do not change a fully hidden keyboard.
 
 With the experiment enabled, drag the handle down to read. The grid becomes
 faint and touch-transparent, and the application uses the space behind it.
-Content taps and scrolling go to the application. The solid handle stays above
-the grid: tap it to restore opaque typing with reserved application space.
+Content taps and scrolling go to the application. A centered 92-by-30 logical
+pixel handle stays above the grid: tap it to restore opaque typing with reserved
+application space. Only that small handle surface captures input in reading;
+content beside it remains touchable. Typing retains the full-width handle.
 The transition emits no key. Normal key/modifier/swipe behavior applies only
 in typing state. Reading cancels pending input and learning feedback.
 This keyboard does not detect focused input fields or password entry.
