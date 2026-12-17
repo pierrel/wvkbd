@@ -523,10 +523,19 @@ kbd_motion_key(struct kbd *kb, uint32_t time, uint32_t x, uint32_t y)
 void
 kbd_draw_key(struct kbd *kb, struct key *key, enum key_draw_type type)
 {
-    (void)kb;
-    (void)key;
     if (type == Swipe) {
         draw_events[draw_event_count++] = 'K';
+        if (kb->surf && kb->surf->cairo) {
+            /* Match the existing Swipe renderer's OVER fill on a key pixel. */
+            cairo_t *cr = kb->surf->cairo;
+            cairo_save(cr);
+            cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+            cairo_set_source_rgba(cr, 1, 1, 1,
+                                  schemes[key->scheme].swipe.bgra[3] / 255.0);
+            cairo_rectangle(cr, key->x, 0, 1, 1);
+            cairo_fill(cr);
+            cairo_restore(cr);
+        }
     }
 }
 void
@@ -1231,6 +1240,73 @@ test_glide_draw_order(void)
     assert(mod_swipe.action == ModSwipeGlide);
     assert(draw_event_count == 6);
     assert(memcmp(draw_events, "LCKKFF", draw_event_count) == 0);
+}
+
+static void
+test_reading_glide_revisits_preserve_opacity(void)
+{
+    struct key keys[] = {
+        {.type = Code, .code = KEY_B, .x = 0},
+        {.type = Code, .code = KEY_A, .x = 1},
+        {.type = Code, .code = KEY_N, .x = 2},
+    };
+    const size_t banana[] = {1, 2, 1, 2, 1};
+    Color old_bg = schemes[0].bg, old_swipe = schemes[0].swipe;
+
+    for (int reading = 0; reading <= 1; reading++) {
+        reset();
+        schemes[0].bg.bgra[3] = 255;
+        schemes[0].swipe.bgra[3] = 255;
+        set_reading_colors(reading);
+        /* Keep the normal control's existing OVER behavior visible. */
+        if (!reading) {
+            schemes[0].bg.bgra[3] = 30;
+            schemes[0].swipe.bgra[3] = 30;
+        }
+        cairo_surface_t *image =
+            cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 3, 1);
+        draw_surf.cairo = cairo_create(image);
+        keyboard.surf = &draw_surf;
+        popup_xdg_surface_configured = true;
+        assert(mod_swipe_begin(&mod_swipe, 1, 0, 0, 1, &keys[0], 60,
+                               true, 'b'));
+        mod_swipe.action = ModSwipeGlide;
+        draw_glide_trace();
+        uint32_t first_a = 0;
+        for (size_t i = 0; i < countof(banana); i++) {
+            next_key = &keys[banana[i]];
+            draw_event_count = 0;
+            wl_touch_motion(NULL, NULL, i + 2, 1,
+                            wl_fixed_from_int((i + 1) * 100),
+                            wl_fixed_from_int(10));
+            cairo_surface_flush(image);
+            uint32_t pixel = ((uint32_t *)cairo_image_surface_get_data(image))[1];
+            if (i == 0)
+                first_a = pixel;
+            if (i == 2 || i == 4)
+                assert(reading ? pixel == first_a : pixel != first_a);
+        }
+        assert(mod_swipe.trace_length == 6);
+        assert(memcmp(mod_swipe.trace, "banana", 6) == 0);
+        uint32_t incremental[3];
+        memcpy(incremental, cairo_image_surface_get_data(image),
+               sizeof(incremental));
+        draw_event_count = 0;
+        draw_glide_trace();
+        cairo_surface_flush(image);
+        assert(memcmp(incremental, cairo_image_surface_get_data(image),
+                      sizeof(incremental)) == 0);
+        if (reading) {
+            assert(((uint32_t *)cairo_image_surface_get_data(image))[1] ==
+                   first_a);
+        }
+        cairo_destroy(draw_surf.cairo);
+        draw_surf.cairo = NULL;
+        cairo_surface_destroy(image);
+        set_reading_colors(false);
+    }
+    schemes[0].bg = old_bg;
+    schemes[0].swipe = old_swipe;
 }
 
 static void
@@ -2154,6 +2230,7 @@ main(void)
     test_modified_release_disarms_glide_followup();
     test_control_alt_feedback_takeover_and_cancel();
     test_glide_draw_order();
+    test_reading_glide_revisits_preserve_opacity();
     test_non_code_key_cannot_extend_glide_trace();
     test_candidate_routing_precedes_normal_input();
     test_pointer_coordinates_and_button_ownership();

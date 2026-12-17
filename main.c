@@ -204,12 +204,25 @@ static double visibility_scale();
 static void draw_read_overlay();
 
 static void
+draw_glide_trace_key(size_t index)
+{
+    /* Reconstruct each faint key once after a clear; revisits keep its alpha. */
+    if (reading_colors) {
+        for (size_t i = 0; i < index; i++) {
+            if (mod_swipe.trace_keys[i] == mod_swipe.trace_keys[index])
+                return;
+        }
+    }
+    kbd_draw_key(&keyboard, mod_swipe.trace_keys[index], Swipe);
+}
+
+static void
 draw_glide_trace(void)
 {
     kbd_draw_layout(&keyboard);
     kbd_clear_last_popup(&keyboard);
     for (size_t i = 0; i < mod_swipe.trace_length; i++) {
-        kbd_draw_key(&keyboard, mod_swipe.trace_keys[i], Swipe);
+        draw_glide_trace_key(i);
     }
     drwsurf_flip(keyboard.surf);
     drwsurf_flip(keyboard.popup_surf);
@@ -652,9 +665,7 @@ wl_touch_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
                 draw_glide_trace();
             } else if (mod_swipe.action == ModSwipeGlide &&
                        mod_swipe.trace_changed) {
-                kbd_draw_key(&keyboard,
-                             mod_swipe.trace_keys[mod_swipe.trace_length - 1],
-                             Swipe);
+                draw_glide_trace_key(mod_swipe.trace_length - 1);
                 drwsurf_flip(keyboard.surf);
             } else if (previous == ModSwipePending &&
                        mod_swipe.action == ModSwipeGlideCandidate) {
