@@ -24,7 +24,7 @@ Gestures start on the full-width handle band and activate on matching release.
 Vertical drags require 15 logical pixels. Expanded taps and short drags do not
 collapse; a collapsed tap tolerates movement below that threshold.
 Cancelled or horizontally out-of-band drags do not activate. The band reserves
-30 logical pixels in both states. Expanded placement assumes no other bottom panel.
+30 logical pixels in both baseline states. Expanded placement assumes no other bottom panel.
 
 ## OPTIONS
 
@@ -184,3 +184,17 @@ Created by John Sullivan <jsullivan@csumb.edu>, maintained by the Sxmo project
 <https://sxmo.org> in collaboration with other open source contributors. For
 more information about wvkbd development, see <https://git.sr.ht/~proycon/wvkbd>
 or <https://github.com/jjsullivan5196/wvkbd>.
+
+## EXPERIMENTAL READING OVERLAY
+
+*SIGWINCH* enables a default-off reading overlay; *SIGURG* disables it.
+Changing modes restores typing if the keyboard was collapsed. Restart returns
+to the baseline. These signals do not change a fully hidden keyboard.
+
+With the experiment enabled, drag the handle down to read. The grid becomes
+faint and touch-transparent, and the application uses the space behind it.
+Content taps and scrolling go to the application. The solid handle stays above
+the grid: tap it to restore opaque typing with reserved application space.
+The transition emits no key. Normal key/modifier/swipe behavior applies only
+in typing state. Reading cancels pending input and learning feedback.
+This keyboard does not detect focused input fields or password entry.

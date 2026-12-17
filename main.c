@@ -102,6 +102,7 @@ struct visibility_input {
 
 /* application state */
 static bool run_display = true;
+static bool read_overlay;
 static int cur_x = -1, cur_y = -1;
 static int32_t cur_touch_id = -1;
 static bool cur_press = false;
@@ -197,6 +198,7 @@ static void resize_visibility_control();
 static void refresh_visibility_control_scale();
 static void cancel_visibility_input();
 static double visibility_scale();
+static void draw_read_overlay();
 
 static void
 draw_glide_trace(void)
@@ -1134,6 +1136,7 @@ wp_fractional_scale_preferred_scale(
     }
     keyboard.scale = keyboard.preferred_fractional_scale;
     kbd_resize(&keyboard, layouts, NumLayouts);
+    draw_read_overlay();
     drwsurf_flip(&draw_surf);
     if (popup_xdg_surface_configured) {
         drwsurf_flip(&popup_draw_surf);
@@ -1259,6 +1262,22 @@ destroy_keyboard_surfaces(uint32_t time)
     keyboard_needs_configure = false;
 }
 
+/* Reading is deliberately armed by the handle, never by a content tap. */
+static void
+draw_read_overlay(void)
+{
+    if (!read_overlay || visibility != VisibilityCollapsed || !draw_surf.cairo) {
+        return;
+    }
+    kbd_draw_layout(&keyboard);
+    cairo_save(draw_surf.cairo);
+    cairo_set_operator(draw_surf.cairo, CAIRO_OPERATOR_DEST_IN);
+    cairo_set_source_rgba(draw_surf.cairo, 0, 0, 0, 0.12);
+    cairo_paint(draw_surf.cairo);
+    cairo_restore(draw_surf.cairo);
+    drwsurf_flip(&draw_surf);
+}
+
 static void
 draw_visibility_control(bool pressed)
 {
@@ -1315,14 +1334,15 @@ show_visibility_control(void)
         zwlr_layer_surface_v1_add_listener(visibility_layer_surface,
                                            &visibility_surface_listener, NULL);
     }
-    /* The grid reserves both regions; place the handle above its actual height.
-     * A collapsed handle instead reserves its own bottom strip. */
+    /* Typing reserves grid plus handle; reading overlays both without reserving.
+     * Baseline collapse instead leaves only a reserved bottom handle. */
     zwlr_layer_surface_v1_set_margin(
         visibility_layer_surface, 0, 0,
-        visibility == VisibilityExpanded ? keyboard.h : 0, 0);
+        (visibility == VisibilityExpanded || read_overlay) ? keyboard.h : 0, 0);
     zwlr_layer_surface_v1_set_exclusive_zone(
         visibility_layer_surface,
-        visibility == VisibilityExpanded ? -1 : VISIBILITY_CONTROL_HEIGHT);
+        (visibility == VisibilityExpanded || read_overlay)
+            ? -1 : VISIBILITY_CONTROL_HEIGHT);
     wl_surface_commit(visibility_draw_surf.surf);
     draw_visibility_control(false);
 }
@@ -1358,6 +1378,7 @@ void
 flip_landscape()
 {
     bool was_landscape = keyboard.landscape;
+    bool was_reading = read_overlay && visibility == VisibilityCollapsed;
 
     reset_input_lifecycle(last_input_time);
 
@@ -1385,6 +1406,8 @@ flip_landscape()
     if (layer_surface && was_landscape != keyboard.landscape) {
         destroy_keyboard_surfaces(last_input_time);
         show();
+        if (was_reading)
+            collapse();
     }
 }
 
@@ -1408,8 +1431,9 @@ layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface,
         keyboard.h = h;
         keyboard.scale = scale;
         keyboard_needs_configure = false;
-        zwlr_layer_surface_v1_set_exclusive_zone(surface,
-                                                 h + VISIBILITY_CONTROL_HEIGHT);
+        zwlr_layer_surface_v1_set_exclusive_zone(
+            surface, read_overlay && visibility == VisibilityCollapsed
+                         ? -1 : h + VISIBILITY_CONTROL_HEIGHT);
         if (wfs_mgr && viewporter) {
             wp_viewport_set_destination(draw_surf_viewport, keyboard.w,
                                         keyboard.h);
@@ -1449,6 +1473,7 @@ layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *surface,
         kbd_resize(&keyboard, layouts, NumLayouts);
         drwsurf_flip(&draw_surf);
     }
+    draw_read_overlay();
     show_visibility_control();
 }
 
@@ -1556,8 +1581,17 @@ collapse()
     if (visibility != VisibilityExpanded || !layer_surface) {
         return;
     }
-    destroy_keyboard_surfaces(last_input_time);
-    visibility = VisibilityCollapsed;
+    if (read_overlay) {
+        reset_input_lifecycle(last_input_time);
+        visibility = VisibilityCollapsed;
+        wl_surface_set_input_region(draw_surf.surf, empty_region);
+        zwlr_layer_surface_v1_set_exclusive_zone(layer_surface, -1);
+        draw_read_overlay();
+        wl_surface_commit(draw_surf.surf);
+    } else {
+        destroy_keyboard_surfaces(last_input_time);
+        visibility = VisibilityCollapsed;
+    }
     show_visibility_control();
 }
 
@@ -1568,6 +1602,14 @@ show()
     if (layer_surface) {
         reset_input_lifecycle(last_input_time);
         visibility = VisibilityExpanded;
+        if (read_overlay) {
+            wl_surface_set_input_region(draw_surf.surf, NULL);
+            zwlr_layer_surface_v1_set_exclusive_zone(
+                layer_surface, keyboard.h + VISIBILITY_CONTROL_HEIGHT);
+            kbd_draw_layout(&keyboard);
+            drwsurf_flip(&draw_surf);
+            wl_surface_commit(draw_surf.surf);
+        }
         show_visibility_control();
         return;
     }
@@ -1600,6 +1642,16 @@ show()
     zwlr_layer_surface_v1_add_listener(layer_surface, &layer_surface_listener,
                                        NULL);
     wl_surface_commit(draw_surf.surf);
+}
+
+static void
+set_read_overlay(bool enabled)
+{
+    if (enabled == read_overlay)
+        return;
+    if (visibility == VisibilityCollapsed)
+        show();
+    read_overlay = enabled;
 }
 
 void
@@ -1969,6 +2021,8 @@ main(int argc, char **argv)
     sigemptyset(&signal_mask);
     sigaddset(&signal_mask, SIGUSR1);
     sigaddset(&signal_mask, SIGUSR2);
+    sigaddset(&signal_mask, SIGWINCH);
+    sigaddset(&signal_mask, SIGURG);
     sigaddset(&signal_mask, SIGRTMIN);
     sigaddset(&signal_mask, SIGPIPE);
     if (sigprocmask(SIG_BLOCK, &signal_mask, NULL) == -1) {
@@ -2002,6 +2056,10 @@ main(int argc, char **argv)
                 hide();
             else if (si.ssi_signo == SIGUSR2)
                 show();
+            else if (si.ssi_signo == SIGWINCH)
+                set_read_overlay(true);
+            else if (si.ssi_signo == SIGURG)
+                set_read_overlay(false);
             else if (si.ssi_signo == SIGRTMIN)
                 toggle_visibility();
             else if (si.ssi_signo == SIGPIPE)

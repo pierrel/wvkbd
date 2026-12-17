@@ -10,6 +10,7 @@
 #undef main
 
 static int virtual_keyboard;
+static struct wl_region *grid_input_region;
 static unsigned int emitted_words;
 static unsigned int candidate_commits;
 static unsigned int candidate_clears;
@@ -88,6 +89,13 @@ __wrap_wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t opcode,
                               const struct wl_interface *interface,
                               uint32_t version, uint32_t flags, ...)
 {
+    if (proxy == (struct wl_proxy *)draw_surf.surf &&
+        opcode == WL_SURFACE_SET_INPUT_REGION) {
+        va_list args;
+        va_start(args, flags);
+        grid_input_region = va_arg(args, struct wl_region *);
+        va_end(args);
+    }
     if (track_layer_creation && interface == &wl_surface_interface) {
         assert(created_surface_count < 2);
         return (struct wl_proxy *)&created_surfaces[created_surface_count++];
@@ -306,6 +314,11 @@ kbd_begin_glide_followup(struct kbd *kb, const struct key *key, uint32_t time)
 void
 kbd_draw_layout(struct kbd *kb)
 {
+    if (draw_surf.cairo) {
+        cairo_set_operator(draw_surf.cairo, CAIRO_OPERATOR_SOURCE);
+        cairo_set_source_rgba(draw_surf.cairo, 1, 1, 1, 1);
+        cairo_paint(draw_surf.cairo);
+    }
     (void)kb;
     layout_draws++;
     draw_events[draw_event_count++] = 'L';
@@ -525,6 +538,8 @@ kbd_resize(struct kbd *kb, struct layout *layouts, uint8_t count)
 static void
 reset(void)
 {
+    read_overlay = false;
+    grid_input_region = NULL;
     keyboard = (struct kbd){0};
     keyboard.glide_undo_count = 4;
     glide_learning = (struct glide_learning_sink){.fd = -1};
@@ -1389,6 +1404,52 @@ test_visibility_reserves_handle_above_configured_grid(void)
 }
 
 static void
+test_read_overlay_passes_input_and_restores_typing(void)
+{
+    int keyboard_surface, control_surface, region;
+
+    reset();
+    prepare_visibility_surfaces(&keyboard_surface, &control_surface);
+    empty_region = (struct wl_region *)&region;
+    keyboard.h = 300;
+    set_read_overlay(true);
+    keyboard.mods = Ctrl;
+    glide_learning.pending_gesture = 9;
+    collapse();
+    assert(visibility == VisibilityCollapsed);
+    assert(layer_surface != NULL && draw_surf.surf != NULL);
+    assert(grid_input_region == empty_region);
+    assert(keyboard_zone == -1);
+    assert(keyboard.mods == NoMod && !glide_learning.pending_gesture);
+    assert(key_presses == 0);
+    /* A real Cairo buffer pins visible alpha after the configure/scale path. */
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    draw_surf.cairo = cairo_create(image);
+    draw_surf.buf = (struct wl_buffer *)&keyboard_surface;
+    popup_draw_surf.buf = (struct wl_buffer *)&control_surface;
+    keyboard_needs_configure = false;
+    wp_fractional_scale_preferred_scale(NULL, NULL, 180);
+    cairo_surface_flush(image);
+    uint32_t pixel = *(uint32_t *)cairo_image_surface_get_data(image);
+    assert((pixel >> 24) >= 29 && (pixel >> 24) <= 32);
+    cairo_destroy(draw_surf.cairo);
+    draw_surf.cairo = NULL;
+    cairo_surface_destroy(image);
+    show();
+    assert(visibility == VisibilityExpanded);
+    assert(grid_input_region == NULL);
+    assert(keyboard_zone == 330);
+    assert(key_presses == 0);
+    collapse();
+    set_read_overlay(false);
+    assert(!read_overlay && visibility == VisibilityExpanded);
+    assert(grid_input_region == NULL && keyboard_zone == 330);
+    collapse();
+    assert(layer_surface == NULL);
+    empty_region = NULL;
+}
+
+static void
 test_visibility_full_width_handle_and_narrow_geometry(void)
 {
     reset();
@@ -1908,6 +1969,7 @@ main(void)
     test_candidate_routing_precedes_normal_input();
     test_pointer_coordinates_and_button_ownership();
     test_visibility_reserves_handle_above_configured_grid();
+    test_read_overlay_passes_input_and_restores_typing();
     test_visibility_full_width_handle_and_narrow_geometry();
     test_visibility_drag_directions_and_collapsed_tap();
     test_visibility_input_matching_and_permanent_cancel();
