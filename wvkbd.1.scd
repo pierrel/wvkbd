@@ -204,6 +204,7 @@ faint and the application uses the space behind it. Keys remain faint and do
 not reserve application space while typing, including key feedback and modifier
 gestures. A tap emits once on release; modifiers and swipes retain their normal
 behavior. Touches and scrolling outside the keyboard still reach the application.
+Legends and icons keep their original opacity while key fills remain translucent.
 A centered 92-by-30 logical-pixel handle stays above the grid. Its visible mark
 is a small rounded translucent surround around the white bar; the larger
 transparent touch target remains usable. Tapping the handle restores typing

@@ -371,8 +371,9 @@ set_reading_colors(bool enabled)
         for (size_t j = 0; j < countof(colors); j++) {
             if (enabled)
                 typing_alpha[i][j] = colors[j]->bgra[3];
-            colors[j]->bgra[3] = enabled ? typing_alpha[i][j] * 30 / 255
-                                        : typing_alpha[i][j];
+            colors[j]->bgra[3] = enabled && j != 2
+                                    ? typing_alpha[i][j] * 30 / 255
+                                    : typing_alpha[i][j];
         }
     }
     reading_colors = enabled;

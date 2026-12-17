@@ -1550,17 +1550,23 @@ test_reading_palette_restore_and_no_accumulation(void)
 {
     reset();
     uint8_t original = schemes[0].text.bgra[3];
+    uint8_t original_fill = schemes[0].fg.bgra[3];
     schemes[0].text.bgra[3] = 123;
+    schemes[0].fg.bgra[3] = 77;
     set_reading_colors(true);
-    assert(schemes[0].text.bgra[3] == 123 * 30 / 255);
+    assert(schemes[0].text.bgra[3] == 123);
+    assert(schemes[0].fg.bgra[3] == 77 * 30 / 255);
     set_reading_colors(true);
-    assert(schemes[0].text.bgra[3] == 123 * 30 / 255);
+    assert(schemes[0].text.bgra[3] == 123);
+    assert(schemes[0].fg.bgra[3] == 77 * 30 / 255);
     hide();
     assert(!reading_colors && schemes[0].text.bgra[3] == 123);
     read_overlay = true;
     set_read_overlay(false);
     assert(schemes[0].text.bgra[3] == 123);
+    assert(schemes[0].fg.bgra[3] == 77);
     schemes[0].text.bgra[3] = original;
+    schemes[0].fg.bgra[3] = original_fill;
 }
 
 static void
