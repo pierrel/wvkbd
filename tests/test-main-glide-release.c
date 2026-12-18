@@ -10,6 +10,7 @@
 #undef main
 
 static int virtual_keyboard;
+static struct wl_region *grid_input_region;
 static unsigned int emitted_words;
 static unsigned int candidate_commits;
 static unsigned int candidate_clears;
@@ -88,6 +89,13 @@ __wrap_wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t opcode,
                               const struct wl_interface *interface,
                               uint32_t version, uint32_t flags, ...)
 {
+    if (proxy == (struct wl_proxy *)draw_surf.surf &&
+        opcode == WL_SURFACE_SET_INPUT_REGION) {
+        va_list args;
+        va_start(args, flags);
+        grid_input_region = va_arg(args, struct wl_region *);
+        va_end(args);
+    }
     if (track_layer_creation && interface == &wl_surface_interface) {
         assert(created_surface_count < 2);
         return (struct wl_proxy *)&created_surfaces[created_surface_count++];
@@ -306,6 +314,12 @@ kbd_begin_glide_followup(struct kbd *kb, const struct key *key, uint32_t time)
 void
 kbd_draw_layout(struct kbd *kb)
 {
+    if (draw_surf.cairo) {
+        cairo_set_operator(draw_surf.cairo, CAIRO_OPERATOR_SOURCE);
+        cairo_set_source_rgba(draw_surf.cairo, 1, 1, 1,
+                              schemes[0].bg.bgra[3] / 255.0);
+        cairo_paint(draw_surf.cairo);
+    }
     (void)kb;
     layout_draws++;
     draw_events[draw_event_count++] = 'L';
@@ -351,6 +365,17 @@ drwsurf_reset(struct drwsurf *surface)
     surface->pool_data = NULL;
     surface->width = surface->height = surface->size = 0;
     surface->scale = 0;
+}
+
+void
+drw_do_clear(struct drwsurf *surface, uint32_t x, uint32_t y,
+             uint32_t width, uint32_t height)
+{
+    (void)surface;
+    (void)x;
+    (void)y;
+    (void)width;
+    (void)height;
 }
 
 void
@@ -498,10 +523,19 @@ kbd_motion_key(struct kbd *kb, uint32_t time, uint32_t x, uint32_t y)
 void
 kbd_draw_key(struct kbd *kb, struct key *key, enum key_draw_type type)
 {
-    (void)kb;
-    (void)key;
     if (type == Swipe) {
         draw_events[draw_event_count++] = 'K';
+        if (kb->surf && kb->surf->cairo) {
+            /* Match the existing Swipe renderer's OVER fill on a key pixel. */
+            cairo_t *cr = kb->surf->cairo;
+            cairo_save(cr);
+            cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+            cairo_set_source_rgba(cr, 1, 1, 1,
+                                  schemes[key->scheme].swipe.bgra[3] / 255.0);
+            cairo_rectangle(cr, key->x, 0, 1, 1);
+            cairo_fill(cr);
+            cairo_restore(cr);
+        }
     }
 }
 void
@@ -525,6 +559,9 @@ kbd_resize(struct kbd *kb, struct layout *layouts, uint8_t count)
 static void
 reset(void)
 {
+    set_reading_colors(false);
+    read_overlay = false;
+    grid_input_region = NULL;
     keyboard = (struct kbd){0};
     keyboard.glide_undo_count = 4;
     glide_learning = (struct glide_learning_sink){.fd = -1};
@@ -1206,6 +1243,73 @@ test_glide_draw_order(void)
 }
 
 static void
+test_reading_glide_revisits_preserve_opacity(void)
+{
+    struct key keys[] = {
+        {.type = Code, .code = KEY_B, .x = 0},
+        {.type = Code, .code = KEY_A, .x = 1},
+        {.type = Code, .code = KEY_N, .x = 2},
+    };
+    const size_t banana[] = {1, 2, 1, 2, 1};
+    Color old_bg = schemes[0].bg, old_swipe = schemes[0].swipe;
+
+    for (int reading = 0; reading <= 1; reading++) {
+        reset();
+        schemes[0].bg.bgra[3] = 255;
+        schemes[0].swipe.bgra[3] = 255;
+        set_reading_colors(reading);
+        /* Keep the normal control's existing OVER behavior visible. */
+        if (!reading) {
+            schemes[0].bg.bgra[3] = 30;
+            schemes[0].swipe.bgra[3] = 30;
+        }
+        cairo_surface_t *image =
+            cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 3, 1);
+        draw_surf.cairo = cairo_create(image);
+        keyboard.surf = &draw_surf;
+        popup_xdg_surface_configured = true;
+        assert(mod_swipe_begin(&mod_swipe, 1, 0, 0, 1, &keys[0], 60,
+                               true, 'b'));
+        mod_swipe.action = ModSwipeGlide;
+        draw_glide_trace();
+        uint32_t first_a = 0;
+        for (size_t i = 0; i < countof(banana); i++) {
+            next_key = &keys[banana[i]];
+            draw_event_count = 0;
+            wl_touch_motion(NULL, NULL, i + 2, 1,
+                            wl_fixed_from_int((i + 1) * 100),
+                            wl_fixed_from_int(10));
+            cairo_surface_flush(image);
+            uint32_t pixel = ((uint32_t *)cairo_image_surface_get_data(image))[1];
+            if (i == 0)
+                first_a = pixel;
+            if (i == 2 || i == 4)
+                assert(reading ? pixel == first_a : pixel != first_a);
+        }
+        assert(mod_swipe.trace_length == 6);
+        assert(memcmp(mod_swipe.trace, "banana", 6) == 0);
+        uint32_t incremental[3];
+        memcpy(incremental, cairo_image_surface_get_data(image),
+               sizeof(incremental));
+        draw_event_count = 0;
+        draw_glide_trace();
+        cairo_surface_flush(image);
+        assert(memcmp(incremental, cairo_image_surface_get_data(image),
+                      sizeof(incremental)) == 0);
+        if (reading) {
+            assert(((uint32_t *)cairo_image_surface_get_data(image))[1] ==
+                   first_a);
+        }
+        cairo_destroy(draw_surf.cairo);
+        draw_surf.cairo = NULL;
+        cairo_surface_destroy(image);
+        set_reading_colors(false);
+    }
+    schemes[0].bg = old_bg;
+    schemes[0].swipe = old_swipe;
+}
+
+static void
 test_non_code_key_cannot_extend_glide_trace(void)
 {
     struct key modifier = {.type = Mod, .code = KEY_A};
@@ -1389,6 +1493,190 @@ test_visibility_reserves_handle_above_configured_grid(void)
 }
 
 static void
+test_read_overlay_passes_input_and_restores_typing(void)
+{
+    int keyboard_surface, control_surface, region;
+
+    reset();
+    prepare_visibility_surfaces(&keyboard_surface, &control_surface);
+    visibility_layer_surface =
+        (struct zwlr_layer_surface_v1 *)&test_visibility_layer;
+    track_visibility_geometry = true;
+    empty_region = (struct wl_region *)&region;
+    keyboard.h = 300;
+    set_read_overlay(true);
+    keyboard.mods = Ctrl;
+    glide_learning.pending_gesture = 9;
+    collapse();
+    assert(visibility == VisibilityCollapsed);
+    assert(layer_surface != NULL && draw_surf.surf != NULL);
+    assert(grid_input_region == NULL);
+    assert(keyboard_zone == -1);
+    assert(visibility_size_w == VISIBILITY_CONTROL_WIDTH);
+    assert(visibility_anchor == ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+    assert(visibility_bottom_margin == 300 && visibility_zone == -1);
+    assert(keyboard.mods == NoMod && !glide_learning.pending_gesture);
+    assert(key_presses == 0);
+    /* A real Cairo buffer pins visible alpha after the configure/scale path. */
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    draw_surf.cairo = cairo_create(image);
+    draw_surf.buf = (struct wl_buffer *)&keyboard_surface;
+    popup_draw_surf.buf = (struct wl_buffer *)&control_surface;
+    keyboard_needs_configure = false;
+    wp_fractional_scale_preferred_scale(NULL, NULL, 180);
+    cairo_surface_flush(image);
+    uint32_t pixel = *(uint32_t *)cairo_image_surface_get_data(image);
+    assert((pixel >> 24) >= 29 && (pixel >> 24) <= 32);
+    cairo_destroy(draw_surf.cairo);
+    draw_surf.cairo = NULL;
+    cairo_surface_destroy(image);
+    show();
+    assert(visibility == VisibilityExpanded);
+    assert(grid_input_region == NULL);
+    assert(keyboard_zone == 330);
+    assert(visibility_size_w == 0);
+    assert(visibility_anchor == (ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                                 ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                                 ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT));
+    assert(key_presses == 0);
+    collapse();
+    set_read_overlay(false);
+    assert(!read_overlay && visibility == VisibilityExpanded);
+    assert(grid_input_region == NULL && keyboard_zone == 330);
+    collapse();
+    assert(layer_surface == NULL);
+    assert(visibility_size_w == 0 && visibility_bottom_margin == 0);
+    assert(visibility_zone == VISIBILITY_CONTROL_HEIGHT);
+    track_visibility_geometry = false;
+    empty_region = NULL;
+}
+
+static void
+test_read_overlay_first_key_survives_configure(void)
+{
+    int grid, control;
+    struct key key = {.type = Code, .code = KEY_A, .h = 50};
+
+    reset();
+    prepare_visibility_surfaces(&grid, &control);
+    popup_xdg_surface_configured = true;
+    read_overlay = true;
+    keyboard.w = 360;
+    keyboard.h = 300;
+    keyboard.scale = keyboard.preferred_scale;
+    collapse();
+    next_key = &key;
+    wl_touch_down(NULL, NULL, 0, 1, draw_surf.surf, 5,
+                  wl_fixed_from_int(10), wl_fixed_from_int(10));
+    assert(visibility == VisibilityCollapsed && mod_swipe.active);
+    cairo_surface_t *feedback_image =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    draw_surf.cairo = cairo_create(feedback_image);
+    cairo_set_operator(draw_surf.cairo, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(draw_surf.cairo, 0.2, 0.7, 0.1, 0.4);
+    cairo_paint(draw_surf.cairo);
+    cairo_surface_flush(feedback_image);
+    uint32_t feedback_pixel =
+        *(uint32_t *)cairo_image_surface_get_data(feedback_image);
+    layer_surface_configure(NULL, layer_surface, 1, 360, 300);
+    visibility_surface_configure(NULL, visibility_layer_surface, 2, 360,
+                                 VISIBILITY_CONTROL_HEIGHT);
+    assert(mod_swipe.active && activated_keys == 0);
+    cairo_surface_flush(feedback_image);
+    assert(*(uint32_t *)cairo_image_surface_get_data(feedback_image) ==
+           feedback_pixel);
+    cairo_destroy(draw_surf.cairo);
+    draw_surf.cairo = NULL;
+    cairo_surface_destroy(feedback_image);
+    wl_touch_up(NULL, NULL, 0, 2, 5);
+    wl_touch_up(NULL, NULL, 0, 3, 5);
+    assert(activated_keys == 1 && !mod_swipe.active);
+    keyboard.mods = Ctrl;
+    layer_surface_configure(NULL, layer_surface, 2, 360, 300);
+    visibility_surface_configure(NULL, visibility_layer_surface, 3, 360,
+                                 VISIBILITY_CONTROL_HEIGHT);
+    assert(keyboard.mods == Ctrl);
+    keyboard.mods = NoMod;
+    collapse();
+    wl_pointer_enter(NULL, NULL, 0, draw_surf.surf,
+                     wl_fixed_from_int(10), wl_fixed_from_int(10));
+    wl_pointer_button(NULL, NULL, 0, 3, 272, WL_POINTER_BUTTON_STATE_PRESSED);
+    wl_pointer_button(NULL, NULL, 0, 4, 272, WL_POINTER_BUTTON_STATE_RELEASED);
+    wl_pointer_axis(NULL, NULL, 5, 0, wl_fixed_from_int(1));
+    assert(key_presses == 2 && release_calls == 2 && activated_keys == 1);
+    assert(!mod_swipe.active && !cur_press && !cur_button);
+
+    collapse();
+    wl_touch_down(NULL, NULL, 0, 6, visibility_draw_surf.surf, 6,
+                  wl_fixed_from_int(10), wl_fixed_from_int(10));
+    wl_touch_down(NULL, NULL, 0, 7, draw_surf.surf, 7,
+                  wl_fixed_from_int(10), wl_fixed_from_int(10));
+    wl_touch_up(NULL, NULL, 0, 8, 7);
+    assert(activated_keys == 1 && visibility == VisibilityCollapsed);
+    wl_touch_up(NULL, NULL, 0, 7, 6);
+    /* A visible-grid tap does not hide or select a different palette. */
+    assert(visibility == VisibilityCollapsed && reading_colors && layer_surface);
+    wl_touch_down(NULL, NULL, 0, 8, draw_surf.surf, 7,
+                  wl_fixed_from_int(10), wl_fixed_from_int(10));
+    wl_touch_up(NULL, NULL, 0, 9, 7);
+    assert(activated_keys == 2);
+
+    collapse();
+    wl_touch_down(NULL, NULL, 0, 10, draw_surf.surf, 8,
+                  wl_fixed_from_int(10), wl_fixed_from_int(10));
+    assert(mod_swipe.active);
+    layer_surface_configure(NULL, layer_surface, 3, 361, 300);
+    wl_touch_up(NULL, NULL, 0, 11, 8);
+    assert(!mod_swipe.active && activated_keys == 2);
+
+    set_read_overlay(false);
+    collapse();
+    wl_touch_down(NULL, NULL, 0, 10, draw_surf.surf, 8,
+                  wl_fixed_from_int(10), wl_fixed_from_int(10));
+    wl_touch_up(NULL, NULL, 0, 11, 8);
+    assert(visibility == VisibilityCollapsed && activated_keys == 2);
+}
+
+static void
+test_reading_palette_restore_and_no_accumulation(void)
+{
+    reset();
+    uint8_t original = schemes[0].text.bgra[3];
+    uint8_t original_fill = schemes[0].fg.bgra[3];
+    schemes[0].text.bgra[3] = 123;
+    schemes[0].fg.bgra[3] = 77;
+    set_reading_colors(true);
+    assert(schemes[0].text.bgra[3] == 123);
+    assert(schemes[0].fg.bgra[3] == 77 * 30 / 255);
+    set_reading_colors(true);
+    assert(schemes[0].text.bgra[3] == 123);
+    assert(schemes[0].fg.bgra[3] == 77 * 30 / 255);
+    hide();
+    assert(!reading_colors && schemes[0].text.bgra[3] == 123);
+    read_overlay = true;
+    set_read_overlay(false);
+    assert(schemes[0].text.bgra[3] == 123);
+    assert(schemes[0].fg.bgra[3] == 77);
+    schemes[0].text.bgra[3] = original;
+    schemes[0].fg.bgra[3] = original_fill;
+}
+
+static void
+test_read_overlay_repeated_show_before_configure(void)
+{
+    reset();
+    read_overlay = true;
+    track_layer_creation = true;
+    show();
+    track_layer_creation = false;
+    assert(layer_surface && keyboard_needs_configure && !draw_surf.buf);
+    show();
+    show();
+    assert(layout_draws == 0 && surface_flips == 0);
+    assert(keyboard_needs_configure && visibility == VisibilityExpanded);
+}
+
+static void
 test_visibility_full_width_handle_and_narrow_geometry(void)
 {
     reset();
@@ -1475,6 +1763,123 @@ test_visibility_drag_directions_and_collapsed_tap(void)
         assert(visibility == VisibilityCollapsed);
         assert(!key_presses && !emitted_words && !mod_swipe.active);
     }
+}
+
+static void
+test_translucent_down_slide_hides_grid_and_keeps_palette(void)
+{
+    int grid, control;
+    reset();
+    prepare_visibility_surfaces(&grid, &control);
+    keyboard.w = 360;
+    keyboard.h = 300;
+    read_overlay = true;
+    collapse();
+    assert(layer_surface && reading_colors);
+    wl_touch_down(NULL, NULL, 0, 1, visibility_draw_surf.surf, 7,
+                  wl_fixed_from_int(46), wl_fixed_from_int(15));
+    wl_touch_motion(NULL, NULL, 2, 7, wl_fixed_from_int(46),
+                    wl_fixed_from_int(50));
+    wl_touch_up(NULL, NULL, 0, 3, 7);
+    assert(!layer_surface && visibility == VisibilityCollapsed);
+    assert(read_overlay && !reading_colors && !keyboard_accepts_input());
+    assert(visibility_draw_surf.surf);
+    assert(!key_presses && !activated_keys && !emitted_words);
+
+    track_layer_creation = true;
+    wl_touch_down(NULL, NULL, 0, 4, visibility_draw_surf.surf, 7,
+                  wl_fixed_from_int(46), wl_fixed_from_int(15));
+    wl_touch_up(NULL, NULL, 0, 5, 7);
+    track_layer_creation = false;
+    assert(layer_surface && read_overlay && reading_colors);
+    assert(visibility == VisibilityCollapsed);
+    wl_pointer_enter(NULL, NULL, 0, visibility_draw_surf.surf,
+                     wl_fixed_from_int(46), wl_fixed_from_int(15));
+    wl_pointer_button(NULL, NULL, 0, 6, 272, WL_POINTER_BUTTON_STATE_PRESSED);
+    wl_pointer_motion(NULL, NULL, 7, wl_fixed_from_int(46),
+                      wl_fixed_from_int(50));
+    wl_pointer_button(NULL, NULL, 0, 8, 272, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(!layer_surface && read_overlay && !reading_colors);
+    assert(!key_presses && !activated_keys && !emitted_words);
+}
+
+static void
+test_visibility_hold_switches_palette_and_consumes_release(void)
+{
+    int grid, control;
+    reset();
+    prepare_visibility_surfaces(&grid, &control);
+    keyboard.w = 360;
+    keyboard.h = 300;
+    keyboard.scale = keyboard.preferred_scale = 1;
+    for (int reading = 1; reading >= 0; reading--) {
+        wl_touch_down(NULL, NULL, 0, 1, visibility_draw_surf.surf, 7,
+                      wl_fixed_from_int(46), wl_fixed_from_int(15));
+        int64_t deadline = visibility_input.hold_deadline;
+        assert(visibility_hold_timeout(deadline - 1) == 1);
+        visibility_hold_tick(deadline - 1);
+        assert(reading_colors != reading);
+        visibility_hold_tick(deadline);
+        assert(reading_colors == reading && visibility_input.held);
+        assert(layer_surface && visibility_input.owner == VisibilityInputTouch);
+        visibility_hold_tick(deadline + 1000);
+        assert(reading_colors == reading);
+        layer_surface_configure(NULL, layer_surface, 1, 360, 300);
+        visibility_surface_configure(NULL, visibility_layer_surface, 2, 360,
+                                     VISIBILITY_CONTROL_HEIGHT);
+        assert(visibility_input.held);
+        wl_touch_down(NULL, NULL, 0, 2, draw_surf.surf, 8,
+                      wl_fixed_from_int(10), wl_fixed_from_int(10));
+        wl_touch_up(NULL, NULL, 0, 3, 8);
+        assert(visibility_input.owner == VisibilityInputTouch);
+        wl_touch_up(NULL, NULL, 0, 4, 7);
+        assert(visibility_input.owner == VisibilityInputNone);
+        assert(reading_colors == reading && layer_surface);
+        assert(!key_presses && !activated_keys && !emitted_words);
+    }
+}
+
+static void
+test_visibility_motion_disarms_hold_and_keeps_slide(void)
+{
+    reset();
+    visibility_input_start(VisibilityInputPointer, 272, 1, 0, 0);
+    int64_t deadline = visibility_input.hold_deadline;
+    visibility_input_update(0, wl_fixed_from_int(30));
+    assert(visibility_hold_timeout(deadline) == -1);
+    visibility_hold_tick(deadline);
+    assert(!read_overlay && !visibility_input.held);
+    assert(visibility_input_finish(VisibilityInputPointer, 272, false));
+    visibility_input_start(VisibilityInputTouch, 7, 1, 0, 0);
+    deadline = visibility_input.hold_deadline;
+    assert(visibility_input_motion(VisibilityInputTouch, 7, false));
+    visibility_hold_tick(deadline);
+    assert(!read_overlay);
+    assert(!visibility_input_finish(VisibilityInputTouch, 7, true));
+    visibility_input_start(VisibilityInputTouch, 7, 1, 0, 0);
+    deadline = visibility_input.hold_deadline;
+    cancel_visibility_input();
+    visibility_hold_tick(deadline);
+    assert(!read_overlay && visibility_input.owner == VisibilityInputNone);
+}
+
+static void
+test_visibility_hidden_hold_keeps_grid_absent(void)
+{
+    int control;
+    reset();
+    visibility = VisibilityCollapsed;
+    visibility_draw_surf.surf = (struct wl_surface *)&control;
+    visibility_layer_surface = (struct zwlr_layer_surface_v1 *)&control;
+    track_visibility_geometry = true;
+    visibility_input_start(VisibilityInputTouch, 7, 1, 0, 0);
+    visibility_hold_tick(visibility_input.hold_deadline);
+    assert(read_overlay && !layer_surface && !reading_colors);
+    assert(!keyboard_accepts_input());
+    assert(visibility == VisibilityCollapsed && visibility_bottom_margin == 0);
+    assert(!visibility_input_finish(VisibilityInputTouch, 7, true));
+    assert(!key_presses && !activated_keys);
+    track_visibility_geometry = false;
 }
 
 static void
@@ -1890,6 +2295,45 @@ test_compose_layout_lifecycle_reset_restores_previous_layout(void)
     assert(surface_flips == 1);
 }
 
+static void
+test_read_overlay_commands_keep_order_and_duplicates(void)
+{
+    sigset_t mask, previous;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGRTMIN + 1);
+    assert(sigprocmask(SIG_BLOCK, &mask, &previous) == 0);
+    int fd = signalfd(-1, &mask, SFD_NONBLOCK);
+    assert(fd >= 0);
+    char pid[32];
+    snprintf(pid, sizeof(pid), "%ld", (long)getpid());
+    const char *modes[] = {"on", "off", "on", "on", "off", "off", "on"};
+    reset();
+    visibility = VisibilityExpanded;
+    assert(!read_overlay);
+    for (size_t i = 0; i < countof(modes); i++)
+        assert(send_read_overlay(pid, modes[i]) == 0);
+    for (size_t i = 0; i < countof(modes); i++) {
+        struct signalfd_siginfo si;
+        assert(read(fd, &si, sizeof(si)) == sizeof(si));
+        assert(si.ssi_signo == (uint32_t)(SIGRTMIN + 1));
+        assert(si.ssi_int == (uint32_t)!strcmp(modes[i], "on"));
+        receive_read_overlay(&si);
+        assert(read_overlay == !strcmp(modes[i], "on"));
+    }
+    struct signalfd_siginfo si;
+    assert(read(fd, &si, sizeof(si)) == -1 && errno == EAGAIN);
+    si.ssi_code = SI_USER;
+    si.ssi_int = 0;
+    receive_read_overlay(&si);
+    assert(read_overlay);
+    si.ssi_code = SI_QUEUE;
+    si.ssi_int = 2;
+    receive_read_overlay(&si);
+    assert(read_overlay);
+    close(fd);
+    assert(sigprocmask(SIG_SETMASK, &previous, NULL) == 0);
+}
+
 int
 main(void)
 {
@@ -1904,12 +2348,22 @@ main(void)
     test_modified_release_disarms_glide_followup();
     test_control_alt_feedback_takeover_and_cancel();
     test_glide_draw_order();
+    test_reading_glide_revisits_preserve_opacity();
     test_non_code_key_cannot_extend_glide_trace();
     test_candidate_routing_precedes_normal_input();
     test_pointer_coordinates_and_button_ownership();
     test_visibility_reserves_handle_above_configured_grid();
+    test_read_overlay_passes_input_and_restores_typing();
+    test_read_overlay_first_key_survives_configure();
+    test_read_overlay_repeated_show_before_configure();
+    test_reading_palette_restore_and_no_accumulation();
+    test_read_overlay_commands_keep_order_and_duplicates();
     test_visibility_full_width_handle_and_narrow_geometry();
     test_visibility_drag_directions_and_collapsed_tap();
+    test_translucent_down_slide_hides_grid_and_keeps_palette();
+    test_visibility_hold_switches_palette_and_consumes_release();
+    test_visibility_motion_disarms_hold_and_keeps_slide();
+    test_visibility_hidden_hold_keeps_grid_absent();
     test_visibility_input_matching_and_permanent_cancel();
     test_visibility_touch_routes_and_collapses();
     test_rejected_control_touch_cannot_release_keyboard_touch();

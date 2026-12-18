@@ -20,11 +20,11 @@ can be patched to add new features.
 
 Drag the top-edge grab handle down to collapse the keyboard. The collapsed
 handle stays at the bottom; tap it or drag it upward to restore the keys.
-Gestures start on the full-width handle band and activate on matching release.
+Baseline gestures start on the full-width handle band and activate on matching release.
 Vertical drags require 15 logical pixels. Expanded taps and short drags do not
 collapse; a collapsed tap tolerates movement below that threshold.
 Cancelled or horizontally out-of-band drags do not activate. The band reserves
-30 logical pixels in both states. Expanded placement assumes no other bottom panel.
+30 logical pixels in both baseline states. Expanded placement assumes no other bottom panel.
 
 ## OPTIONS
 
@@ -184,3 +184,38 @@ Created by John Sullivan <jsullivan@csumb.edu>, maintained by the Sxmo project
 <https://sxmo.org> in collaboration with other open source contributors. For
 more information about wvkbd development, see <https://git.sr.ht/~proycon/wvkbd>
 or <https://github.com/jjsullivan5196/wvkbd>.
+
+## EXPERIMENTAL READING OVERLAY
+
+*wvkbd --read-overlay PID on|off* queues an explicit mode change to an existing
+keyboard and exits without connecting to Wayland. Use the installed keyboard's
+binary and its exact PID. Commands use one realtime signal with a 0/1 payload,
+so pending commands retain their order and duplicates are idempotent. Exit zero
+means queued, not yet applied; a failed enqueue returns nonzero. Do not send a
+raw realtime signal. The earlier experimental SIGWINCH/SIGURG controls are
+retired; they do not change the mode in this version.
+
+The reading overlay is off by default.
+Changing modes restores typing if the keyboard was collapsed. Restart returns
+to the baseline. Mode commands preserve a fully hidden keyboard's visibility.
+
+Hold the white bar still for about 400 ms to switch translucent/solid typing.
+The hold consumes its release. Moving past the existing slide threshold disarms
+the hold and retains the existing tap-and-slide hide/show gesture. A hold on an
+already collapsed bar does not reveal an absent grid; restoration uses the
+selected palette. No focused-field detection or extra settings are involved.
+
+Hold the bar to select the faint palette; the application uses the space behind
+it. Drag the bar downward to hide either visible palette. Tap or slide the bottom
+bar upward to restore the selected palette. Keys remain faint and do
+not reserve application space while typing, including key feedback and modifier
+gestures. A tap emits once on release; modifiers and swipes retain their normal
+behavior. Touches and scrolling outside the keyboard still reach the application.
+Legends and icons keep their original opacity while key fills remain translucent.
+A centered 92-by-30 logical-pixel handle stays above the grid. Its visible mark
+is a small rounded translucent surround around the white bar; the larger
+transparent touch target remains usable. Tapping a visible grid's handle does
+nothing; stationary holds select transparency. Solid typing retains the
+full-width handle. Entering Reading cancels
+pending input and learning feedback; an active handle gesture cannot type.
+This keyboard does not detect focused input fields or password entry.
