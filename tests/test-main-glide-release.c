@@ -1614,7 +1614,8 @@ test_read_overlay_first_key_survives_configure(void)
     wl_touch_up(NULL, NULL, 0, 8, 7);
     assert(activated_keys == 1 && visibility == VisibilityCollapsed);
     wl_touch_up(NULL, NULL, 0, 7, 6);
-    assert(visibility == VisibilityExpanded);
+    /* A visible-grid tap does not hide or select a different palette. */
+    assert(visibility == VisibilityCollapsed && reading_colors && layer_surface);
     wl_touch_down(NULL, NULL, 0, 8, draw_surf.surf, 7,
                   wl_fixed_from_int(10), wl_fixed_from_int(10));
     wl_touch_up(NULL, NULL, 0, 9, 7);
@@ -1762,6 +1763,44 @@ test_visibility_drag_directions_and_collapsed_tap(void)
         assert(visibility == VisibilityCollapsed);
         assert(!key_presses && !emitted_words && !mod_swipe.active);
     }
+}
+
+static void
+test_translucent_down_slide_hides_grid_and_keeps_palette(void)
+{
+    int grid, control;
+    reset();
+    prepare_visibility_surfaces(&grid, &control);
+    keyboard.w = 360;
+    keyboard.h = 300;
+    read_overlay = true;
+    collapse();
+    assert(layer_surface && reading_colors);
+    wl_touch_down(NULL, NULL, 0, 1, visibility_draw_surf.surf, 7,
+                  wl_fixed_from_int(46), wl_fixed_from_int(15));
+    wl_touch_motion(NULL, NULL, 2, 7, wl_fixed_from_int(46),
+                    wl_fixed_from_int(50));
+    wl_touch_up(NULL, NULL, 0, 3, 7);
+    assert(!layer_surface && visibility == VisibilityCollapsed);
+    assert(read_overlay && !reading_colors && !keyboard_accepts_input());
+    assert(visibility_draw_surf.surf);
+    assert(!key_presses && !activated_keys && !emitted_words);
+
+    track_layer_creation = true;
+    wl_touch_down(NULL, NULL, 0, 4, visibility_draw_surf.surf, 7,
+                  wl_fixed_from_int(46), wl_fixed_from_int(15));
+    wl_touch_up(NULL, NULL, 0, 5, 7);
+    track_layer_creation = false;
+    assert(layer_surface && read_overlay && reading_colors);
+    assert(visibility == VisibilityCollapsed);
+    wl_pointer_enter(NULL, NULL, 0, visibility_draw_surf.surf,
+                     wl_fixed_from_int(46), wl_fixed_from_int(15));
+    wl_pointer_button(NULL, NULL, 0, 6, 272, WL_POINTER_BUTTON_STATE_PRESSED);
+    wl_pointer_motion(NULL, NULL, 7, wl_fixed_from_int(46),
+                      wl_fixed_from_int(50));
+    wl_pointer_button(NULL, NULL, 0, 8, 272, WL_POINTER_BUTTON_STATE_RELEASED);
+    assert(!layer_surface && read_overlay && !reading_colors);
+    assert(!key_presses && !activated_keys && !emitted_words);
 }
 
 static void
@@ -2321,6 +2360,7 @@ main(void)
     test_read_overlay_commands_keep_order_and_duplicates();
     test_visibility_full_width_handle_and_narrow_geometry();
     test_visibility_drag_directions_and_collapsed_tap();
+    test_translucent_down_slide_hides_grid_and_keeps_palette();
     test_visibility_hold_switches_palette_and_consumes_release();
     test_visibility_motion_disarms_hold_and_keeps_slide();
     test_visibility_hidden_hold_keeps_grid_absent();

@@ -385,8 +385,8 @@ visibility_input_finish(enum visibility_input_owner owner, uint32_t token,
                         bool inside)
 {
     bool activate, drag;
-    int64_t dy = visibility == VisibilityCollapsed ? -visibility_input.dy
-                                                   : visibility_input.dy;
+    bool shown = visibility == VisibilityExpanded || layer_surface;
+    int64_t dy = shown ? visibility_input.dy : -visibility_input.dy;
 
     if (visibility_input.owner != owner || visibility_input.token != token) {
         return false;
@@ -394,8 +394,7 @@ visibility_input_finish(enum visibility_input_owner owner, uint32_t token,
     drag = dy >= wl_fixed_from_int(VISIBILITY_DRAG_DISTANCE) &&
            dy > llabs(visibility_input.dx);
     activate = !visibility_input.held && visibility_input.valid &&
-               (drag || (visibility == VisibilityCollapsed && inside &&
-                         !visibility_input.dragged));
+               (drag || (!shown && inside && !visibility_input.dragged));
     visibility_input = (struct visibility_input){0};
     return activate;
 }
@@ -447,13 +446,18 @@ cancel_visibility_input(void)
 static void
 activate_visibility_control(void)
 {
-    if (visibility == VisibilityCollapsed) {
-        bool hidden_reading = read_overlay && !layer_surface;
+    if (layer_surface) {
+        bool was_reading = reading_colors;
+        destroy_keyboard_surfaces(last_input_time);
+        set_reading_colors(false);
+        read_overlay = was_reading;
+        visibility = VisibilityCollapsed;
+        show_visibility_control();
+    } else if (visibility == VisibilityCollapsed) {
+        bool restore_reading = read_overlay;
         show();
-        if (hidden_reading)
+        if (restore_reading)
             collapse();
-    } else if (visibility == VisibilityExpanded) {
-        collapse();
     }
 }
 

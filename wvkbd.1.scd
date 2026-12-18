@@ -205,15 +205,17 @@ the hold and retains the existing tap-and-slide hide/show gesture. A hold on an
 already collapsed bar does not reveal an absent grid; restoration uses the
 selected palette. No focused-field detection or extra settings are involved.
 
-With the experiment enabled, drag the handle down to read. The grid becomes
-faint and the application uses the space behind it. Keys remain faint and do
+Hold the bar to select the faint palette; the application uses the space behind
+it. Drag the bar downward to hide either visible palette. Tap or slide the bottom
+bar upward to restore the selected palette. Keys remain faint and do
 not reserve application space while typing, including key feedback and modifier
 gestures. A tap emits once on release; modifiers and swipes retain their normal
 behavior. Touches and scrolling outside the keyboard still reach the application.
 Legends and icons keep their original opacity while key fills remain translucent.
 A centered 92-by-30 logical-pixel handle stays above the grid. Its visible mark
 is a small rounded translucent surround around the white bar; the larger
-transparent touch target remains usable. Tapping the handle restores typing
-without a character. Explicit solid typing retains the full-width handle. Entering Reading cancels
+transparent touch target remains usable. Tapping a visible grid's handle does
+nothing; stationary holds select transparency. Solid typing retains the
+full-width handle. Entering Reading cancels
 pending input and learning feedback; an active handle gesture cannot type.
 This keyboard does not detect focused input fields or password entry.
